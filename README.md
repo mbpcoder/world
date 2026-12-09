@@ -54,9 +54,9 @@ php artisan world:seed
 
 This will populate the database with continents, countries, provinces, and cities.
 
-The data is downloaded once from [`dr5hn/countries-states-cities-database`](https://github.com/dr5hn/countries-states-cities-database) and cached locally in `database/seeders/countries+states+cities.json`. Re-running `world:seed` upserts records by a stable `source_id`, so existing rows keep their `id` — safe to run again after the upstream data changes.
+The data is downloaded once from [`dr5hn/countries-states-cities-database`](https://github.com/dr5hn/countries-states-cities-database) and cached locally in the package's `database/seeders/` folder. Re-running `world:seed` upserts records by a stable `source_id`, so existing rows keep their `id` — safe to run again after the upstream data changes.
 
-To pull the latest upstream data instead of reusing the local cache:
+To pull the latest upstream data instead of reusing the local cache (with `--full-population`, this also re-downloads the ~400 MB GeoNames file):
 
 ```sh
 php artisan world:seed --fresh-data
@@ -78,7 +78,7 @@ php artisan world:seed --full-population
 - fills `population` for provinces and regions.
 - takes country population from GeoNames (falls back to dr5hn).
 
-You can also enable it permanently with `'full_population' => true` in `config/world.php`. Downloads are cached in `database/seeders/`.
+You can also enable it permanently with `'full_population' => true` in `config/world.php`. Downloads are cached in the package's `database/seeders/` folder.
 
 ---
 

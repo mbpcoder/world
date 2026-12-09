@@ -17,31 +17,32 @@ class SeedWorld extends Command
     {
         $this->info('Seeding World data...');
 
-        $localPath = database_path('seeders/countries+states+cities.json');
-        $statesMetadataPath = database_path('seeders/states.json');
+        $fullPopulation = $this->option('full-population') || config('world.full_population');
 
-        if ($this->option('fresh-data')) {
-            if (file_exists($localPath)) {
-                unlink($localPath);
-            }
-            if (file_exists($statesMetadataPath)) {
-                unlink($statesMetadataPath);
-            }
-        }
-
-        if (!file_exists($localPath)) {
-            $this->info('Downloading data from ' . config('world.data_url') . ' ...');
-        }
-        if (!file_exists($statesMetadataPath)) {
-            $this->info('Downloading states metadata from ' . config('world.states_data_url') . ' ...');
-        }
-
-        if ($this->option('full-population') || config('world.full_population')) {
-            if (!$this->confirmFullPopulationDownload()) {
+        // Ask before deleting anything, so cancelling leaves the cache intact.
+        if ($fullPopulation) {
+            if (!$this->confirmFullPopulationDownload($this->option('fresh-data'))) {
                 $this->info('Cancelled.');
                 return self::FAILURE;
             }
             config(['world.full_population' => true]);
+        }
+
+        // The seeder caches downloads next to itself (inside the package),
+        // so ask it where they are rather than guessing a path.
+        if ($this->option('fresh-data')) {
+            foreach (WorldLocationTableSeeder::cachedDataPaths($fullPopulation) as $path) {
+                if (file_exists($path)) {
+                    unlink($path);
+                }
+            }
+        }
+
+        if (!file_exists(WorldLocationTableSeeder::locationsDataPath())) {
+            $this->info('Downloading data from ' . config('world.data_url') . ' ...');
+        }
+        if (!file_exists(WorldLocationTableSeeder::statesDataPath())) {
+            $this->info('Downloading states metadata from ' . config('world.states_data_url') . ' ...');
         }
 
         Artisan::call('db:seed', [
@@ -54,10 +55,10 @@ class SeedWorld extends Command
         return self::SUCCESS;
     }
 
-    private function confirmFullPopulationDownload(): bool
+    private function confirmFullPopulationDownload(bool $freshData): bool
     {
         $url = config('world.full_population_data_url');
-        if (file_exists(WorldLocationTableSeeder::geoNamesLocalPath($url))) {
+        if (!$freshData && file_exists(WorldLocationTableSeeder::geoNamesLocalPath($url))) {
             return true;
         }
 

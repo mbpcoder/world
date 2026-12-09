@@ -150,7 +150,7 @@ class WorldLocationTableSeeder extends Seeder
      */
     private function loadStatesMetadata(): array
     {
-        $localPath = __DIR__ . '/states.json';
+        $localPath = self::statesDataPath();
 
         if (!file_exists($localPath)) {
             $url = config('world.states_data_url');
@@ -471,6 +471,38 @@ class WorldLocationTableSeeder extends Seeder
         return __DIR__ . '/' . basename(parse_url($url, PHP_URL_PATH));
     }
 
+    public static function locationsDataPath(): string
+    {
+        return __DIR__ . '/countries+states+cities.json';
+    }
+
+    public static function statesDataPath(): string
+    {
+        return __DIR__ . '/states.json';
+    }
+
+    /**
+     * Every locally cached download the seeder uses. The full-population
+     * files (~400 MB) are only included when that mode is in use.
+     *
+     * @return string[]
+     */
+    public static function cachedDataPaths(bool $fullPopulation = false): array
+    {
+        $paths = [
+            self::locationsDataPath(),
+            self::statesDataPath(),
+            self::geoNamesLocalPath(config('world.cities_population_data_url')),
+        ];
+
+        if ($fullPopulation) {
+            $paths[] = self::geoNamesLocalPath(config('world.full_population_data_url'));
+            $paths[] = self::geoNamesLocalPath(config('world.country_info_data_url'));
+        }
+
+        return $paths;
+    }
+
     /**
      * @return array<string, int> countryIso2 => population
      */
@@ -655,7 +687,7 @@ class WorldLocationTableSeeder extends Seeder
 
     protected function loadData(): array
     {
-        $localPath = __DIR__ . '/countries+states+cities.json';
+        $localPath = self::locationsDataPath();
 
         if (!file_exists($localPath)) {
             $url = config('world.data_url');

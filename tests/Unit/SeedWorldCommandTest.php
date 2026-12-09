@@ -48,4 +48,45 @@ class SeedWorldCommandTest extends TestCase
             ->expectsOutputToContain('Cancelled')
             ->assertExitCode(1);
     }
+
+    public function test_fresh_data_re_downloads_the_seeders_cached_files()
+    {
+        $paths = \TheCoder\World\Seeders\WorldLocationTableSeeder::cachedDataPaths();
+        foreach ($paths as $path) {
+            $this->assertFileExists($path);
+            touch($path, time() - 3600);
+        }
+        clearstatcache();
+
+        $this->artisan('world:seed', ['--fresh-data' => true])
+            ->expectsOutputToContain('Downloading data from')
+            ->assertExitCode(0);
+
+        clearstatcache();
+        foreach ($paths as $path) {
+            $this->assertFileExists($path);
+            $this->assertGreaterThan(time() - 600, filemtime($path), basename($path) . ' was not re-downloaded');
+        }
+    }
+
+    public function test_cached_data_paths_only_include_full_population_files_when_asked()
+    {
+        $allCountries = \TheCoder\World\Seeders\WorldLocationTableSeeder::geoNamesLocalPath(config('world.full_population_data_url'));
+
+        $this->assertNotContains($allCountries, \TheCoder\World\Seeders\WorldLocationTableSeeder::cachedDataPaths());
+        $this->assertContains($allCountries, \TheCoder\World\Seeders\WorldLocationTableSeeder::cachedDataPaths(true));
+    }
+
+    public function test_cancelling_full_population_with_fresh_data_keeps_the_cache()
+    {
+        $paths = \TheCoder\World\Seeders\WorldLocationTableSeeder::cachedDataPaths();
+
+        $this->artisan('world:seed', ['--full-population' => true, '--fresh-data' => true])
+            ->expectsConfirmation('Continue with the download?', 'no')
+            ->assertExitCode(1);
+
+        foreach ($paths as $path) {
+            $this->assertFileExists($path);
+        }
+    }
 }
