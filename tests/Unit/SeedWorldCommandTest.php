@@ -30,4 +30,22 @@ class SeedWorldCommandTest extends TestCase
 
         $this->assertTrue($definition->hasOption('fresh-data'));
     }
+
+    public function test_seed_command_exposes_full_population_option()
+    {
+        $definition = $this->app->make(\Illuminate\Contracts\Console\Kernel::class)->all()['world:seed']->getDefinition();
+
+        $this->assertTrue($definition->hasOption('full-population'));
+    }
+
+    public function test_full_population_asks_for_confirmation_and_can_be_cancelled()
+    {
+        config(['world.full_population_data_url' => 'https://download.geonames.org/export/dump/not-downloaded-yet.zip']);
+
+        $this->artisan('world:seed', ['--full-population' => true])
+            ->expectsOutputToContain('400 MB')
+            ->expectsConfirmation('Continue with the download?', 'no')
+            ->expectsOutputToContain('Cancelled')
+            ->assertExitCode(1);
+    }
 }

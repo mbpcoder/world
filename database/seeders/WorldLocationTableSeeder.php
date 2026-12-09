@@ -17,6 +17,14 @@ class WorldLocationTableSeeder extends Seeder
     // tens of km off (e.g. Dhaka, Ankara), so this can't be too tight.
     private const GEONAMES_MATCH_MAX_KM = 50;
 
+    // Same for provinces/regions: their "center" in both sources is a rough
+    // centroid, so allow a wider gap.
+    private const GEONAMES_ADMIN_MATCH_MAX_KM = 150;
+
+    // Generic words stripped from province names before matching, so that
+    // e.g. dr5hn "Tehran" matches GeoNames "Tehran Province".
+    private const ADMIN_NAME_NOISE = '/\b(province|provincia|provincie|region|regione|state|county|oblast|prefecture|governorate|department|departement|district|ostan-e|ostan|il|land|metropolitan city of|citta metropolitana di|of|di|de|del|della)\b/';
+
     // Maps dr5hn region/subregion to our continent ISO codes and names.
     private const CONTINENT_MAP = [
         'Africa'  => ['iso_code' => 'AF', 'name' => 'Africa'],
@@ -34,10 +42,10 @@ class WorldLocationTableSeeder extends Seeder
 
         $data = $this->loadData();
         [$stateMetadata, $regionStateIds] = $this->loadStatesMetadata();
-        $geoNames = $this->loadGeoNamesCities();
+        $geoNames = $this->loadGeoNames($data, (bool) config('world.full_population', false));
 
         $continentIdMap = $this->seedContinents($data);
-        $countryIdMap   = $this->seedCountries($data, $continentIdMap);
+        $countryIdMap   = $this->seedCountries($data, $continentIdMap, $geoNames);
         $this->seedProvincesAndCities($data, $continentIdMap, $countryIdMap, $stateMetadata, $regionStateIds, $geoNames);
 
         World::clearCache();
@@ -90,7 +98,7 @@ class WorldLocationTableSeeder extends Seeder
             ->toArray();
     }
 
-    private function seedCountries(array $data, array $continentIdMap): array
+    private function seedCountries(array $data, array $continentIdMap, array $geoNames): array
     {
         $records = [];
 
@@ -110,7 +118,8 @@ class WorldLocationTableSeeder extends Seeder
                 'native_name'  => $country->native ?? $country->name,
                 'timezone'     => $timezone,
                 'is_capital'   => false,
-                'population'   => !empty($country->population) ? (int) $country->population : null,
+                'population'   => $geoNames['countries'][$country->iso2]
+                    ?? (!empty($country->population) ? (int) $country->population : null),
                 'center'       => $this->makePoint($country->latitude ?? null, $country->longitude ?? null),
                 'area'         => null,
                 'priority'     => 0,
@@ -211,7 +220,7 @@ class WorldLocationTableSeeder extends Seeder
                         'native_name'  => $state->name,
                         'timezone'     => $timezone,
                         'is_capital'   => false,
-                        'population'   => null,
+                        'population'   => $this->findAdminPopulation($geoNames, $country->iso2, $state, 'ADM1'),
                         'center'       => $this->makePoint($state->latitude ?? null, $state->longitude ?? null),
                         'area'         => null,
                         'priority'     => 0,
@@ -221,7 +230,7 @@ class WorldLocationTableSeeder extends Seeder
                 DB::table($this->tableName)->upsert(
                     $regionRecords,
                     ['source_id'],
-                    ['continent_id', 'country_id', 'type', 'english_name', 'native_name', 'timezone', 'center']
+                    ['continent_id', 'country_id', 'type', 'english_name', 'native_name', 'timezone', 'population', 'center']
                 );
 
                 $regionSourceIds = array_column($regionRecords, 'source_id');
@@ -250,7 +259,8 @@ class WorldLocationTableSeeder extends Seeder
                     'native_name'  => $state->name,
                     'timezone'     => $timezone,
                     'is_capital'   => false,
-                    'population'   => null,
+                    // Provinces under a region (e.g. Italy) are GeoNames' second level.
+                    'population'   => $this->findAdminPopulation($geoNames, $country->iso2, $state, $regionId !== null ? 'ADM2' : 'ADM1'),
                     'center'       => $this->makePoint($state->latitude ?? null, $state->longitude ?? null),
                     'area'         => null,
                     'priority'     => 0,
@@ -260,7 +270,7 @@ class WorldLocationTableSeeder extends Seeder
             DB::table($this->tableName)->upsert(
                 $provinceRecords,
                 ['source_id'],
-                ['continent_id', 'country_id', 'region_id', 'type', 'english_name', 'native_name', 'timezone', 'center']
+                ['continent_id', 'country_id', 'region_id', 'type', 'english_name', 'native_name', 'timezone', 'population', 'center']
             );
 
             $provinceSourceIds = array_column($provinceRecords, 'source_id');
@@ -332,88 +342,199 @@ class WorldLocationTableSeeder extends Seeder
     }
 
     /**
-     * Load GeoNames cities (cities15000 by default) as a lookup for city
-     * population and national capitals.
+     * Load GeoNames data used for population and capitals.
      *
-     * @return array{cities: array<int, array{0: float, 1: float, 2: int}>, index: array<string, array<string, int[]>>, capitals: array<string, array<int, true>>}
-     *         cities: geonameid => [lat, lng, population]; index: countryIso2 => normalized name => geonameids;
-     *         capitals: countryIso2 => geonameid => true (feature code PPLC)
+     * Default: cities15000 (cities only). With full population: allCountries
+     * (every populated place plus province rows) and countryInfo (countries).
+     * Only names that occur in the dr5hn data are indexed, to keep memory low.
+     *
+     * @return array{
+     *     cities: array<int, array{0: float, 1: float, 2: int}>,
+     *     index: array<string, array<string, int[]>>,
+     *     capitals: array<string, array<int, true>>,
+     *     admins: array<string, array<string, array<int, array{0: string, 1: float, 2: float, 3: int}>>>,
+     *     countries: array<string, int>
+     * }
+     *   cities: geonameid => [lat, lng, population]; index: countryIso2 => normalized name => geonameids;
+     *   capitals: countryIso2 => geonameid => true (feature code PPLC);
+     *   admins: countryIso2 => normalized name => [[level, lat, lng, population], ...];
+     *   countries: countryIso2 => population
      */
-    protected function loadGeoNamesCities(): array
+    protected function loadGeoNames(array $data, bool $fullPopulation): array
     {
-        $url = config('world.cities_population_data_url');
-        if (!$url) {
-            throw new \RuntimeException('world.cities_population_data_url is not configured.');
+        $wantedCityNames  = [];
+        $wantedAdminNames = [];
+        foreach ($data as $country) {
+            foreach ($country->states ?? [] as $state) {
+                $wantedAdminNames[$country->iso2][$this->normalizeAdminName($state->name)] = true;
+                foreach ($state->cities as $city) {
+                    $wantedCityNames[$country->iso2][$this->normalizeName($city->name)] = true;
+                }
+            }
         }
 
-        $name      = pathinfo(parse_url($url, PHP_URL_PATH), PATHINFO_FILENAME);
-        $localPath = __DIR__ . '/' . $name . '.txt';
+        $result = ['cities' => [], 'index' => [], 'capitals' => [], 'admins' => [], 'countries' => []];
 
-        if (!file_exists($localPath)) {
-            $this->downloadAndExtractZip($url, $name . '.txt', $localPath);
-        }
-
-        $cities   = [];
-        $index    = [];
-        $capitals = [];
-
-        $handle = fopen($localPath, 'r');
-        if ($handle === false) {
-            throw new \RuntimeException("Failed to open: {$localPath}");
+        if ($fullPopulation) {
+            $handle = $this->openZippedGeoNamesFile(config('world.full_population_data_url'));
+            $result['countries'] = $this->loadGeoNamesCountryPopulations();
+        } else {
+            $handle = $this->openZippedGeoNamesFile(config('world.cities_population_data_url'));
         }
 
         // GeoNames columns: 0 geonameid, 1 name, 2 asciiname, 3 alternatenames,
-        // 4 latitude, 5 longitude, 7 feature code, 8 country code, 14 population.
+        // 4 latitude, 5 longitude, 6 feature class, 7 feature code,
+        // 8 country code, 14 population.
         while (($line = fgets($handle)) !== false) {
+            // Cheap pre-filter: allCountries is mostly rivers, hills, etc.
+            if (!str_contains($line, "\tP\t") && !str_contains($line, "\tADM")) {
+                continue;
+            }
+
             $cols = explode("\t", rtrim($line, "\r\n"));
             if (count($cols) < 15 || (int) $cols[14] <= 0) {
                 continue;
             }
 
-            $id          = (int) $cols[0];
-            $cities[$id] = [(float) $cols[4], (float) $cols[5], (int) $cols[14]];
+            $countryIso2 = $cols[8];
+            $names       = array_merge([$cols[1], $cols[2]], $cols[3] === '' ? [] : explode(',', $cols[3]));
 
-            if ($cols[7] === 'PPLC') {
-                $capitals[$cols[8]][$id] = true;
-            }
-
-            $names = array_merge([$cols[1], $cols[2]], $cols[3] === '' ? [] : explode(',', $cols[3]));
-            foreach (array_unique(array_map([$this, 'normalizeName'], $names)) as $normalized) {
-                if ($normalized !== '') {
-                    $index[$cols[8]][$normalized][] = $id;
+            if ($cols[6] === 'P') {
+                $id      = (int) $cols[0];
+                $indexed = false;
+                foreach (array_unique(array_map([$this, 'normalizeName'], $names)) as $normalized) {
+                    if (isset($wantedCityNames[$countryIso2][$normalized])) {
+                        $result['index'][$countryIso2][$normalized][] = $id;
+                        $indexed = true;
+                    }
+                }
+                if ($indexed) {
+                    $result['cities'][$id] = [(float) $cols[4], (float) $cols[5], (int) $cols[14]];
+                    if ($cols[7] === 'PPLC') {
+                        $result['capitals'][$countryIso2][$id] = true;
+                    }
+                }
+            } elseif ($fullPopulation && $cols[6] === 'A' && ($cols[7] === 'ADM1' || $cols[7] === 'ADM2')) {
+                $entry = [$cols[7], (float) $cols[4], (float) $cols[5], (int) $cols[14]];
+                foreach (array_unique(array_map([$this, 'normalizeAdminName'], $names)) as $normalized) {
+                    if (isset($wantedAdminNames[$countryIso2][$normalized])) {
+                        $result['admins'][$countryIso2][$normalized][] = $entry;
+                    }
                 }
             }
         }
         fclose($handle);
 
-        return ['cities' => $cities, 'index' => $index, 'capitals' => $capitals];
+        return $result;
     }
 
-    private function downloadAndExtractZip(string $url, string $entryName, string $targetPath): void
+    /**
+     * Open the .txt inside a GeoNames zip (e.g. cities15000.zip, allCountries.zip)
+     * for streaming, downloading the zip first if there's no local copy.
+     *
+     * @return resource
+     */
+    private function openZippedGeoNamesFile(?string $url)
     {
+        if (!$url) {
+            throw new \RuntimeException('GeoNames data URL is not configured.');
+        }
         if (!class_exists(\ZipArchive::class)) {
-            throw new \RuntimeException('The PHP zip extension is required to extract: ' . $url);
+            throw new \RuntimeException('The PHP zip extension is required to read: ' . $url);
         }
 
-        $zipPath = $targetPath . '.zip';
-        if (!copy($url, $zipPath)) {
-            throw new \RuntimeException("Failed to download city population data from: {$url}");
-        }
+        $zipPath   = self::geoNamesLocalPath($url);
+        $entryName = pathinfo($zipPath, PATHINFO_FILENAME) . '.txt';
 
-        try {
-            $zip = new \ZipArchive();
-            if ($zip->open($zipPath) !== true) {
-                throw new \RuntimeException("Failed to open zip archive: {$zipPath}");
+        if (!file_exists($zipPath)) {
+            $tmpPath = $zipPath . '.part';
+            if (!copy($url, $tmpPath)) {
+                @unlink($tmpPath);
+                throw new \RuntimeException("Failed to download GeoNames data from: {$url}");
             }
-            $contents = $zip->getFromName($entryName);
-            $zip->close();
-
-            if ($contents === false || file_put_contents($targetPath, $contents) === false) {
-                throw new \RuntimeException("Failed to extract {$entryName} from: {$url}");
-            }
-        } finally {
-            @unlink($zipPath);
+            rename($tmpPath, $zipPath);
         }
+
+        $handle = fopen('zip://' . $zipPath . '#' . $entryName, 'r');
+        if ($handle === false) {
+            throw new \RuntimeException("Failed to read {$entryName} from: {$zipPath}");
+        }
+
+        return $handle;
+    }
+
+    /**
+     * Where a GeoNames download is cached locally.
+     */
+    public static function geoNamesLocalPath(string $url): string
+    {
+        return __DIR__ . '/' . basename(parse_url($url, PHP_URL_PATH));
+    }
+
+    /**
+     * @return array<string, int> countryIso2 => population
+     */
+    private function loadGeoNamesCountryPopulations(): array
+    {
+        $url = config('world.country_info_data_url');
+        if (!$url) {
+            throw new \RuntimeException('world.country_info_data_url is not configured.');
+        }
+
+        $localPath = self::geoNamesLocalPath($url);
+        if (!file_exists($localPath) && !copy($url, $localPath)) {
+            throw new \RuntimeException("Failed to download country info from: {$url}");
+        }
+
+        // Columns: 0 ISO (2-letter), 7 population. Lines starting with # are comments.
+        $populations = [];
+        foreach (file($localPath, FILE_IGNORE_NEW_LINES) as $line) {
+            if ($line === '' || $line[0] === '#') {
+                continue;
+            }
+            $cols = explode("\t", $line);
+            if (count($cols) > 7 && (int) $cols[7] > 0) {
+                $populations[$cols[0]] = (int) $cols[7];
+            }
+        }
+
+        return $populations;
+    }
+
+    /**
+     * Population of a dr5hn state from the same-named GeoNames ADM1/ADM2 row
+     * in the same country (only loaded with full population). Only rows of
+     * the given level count, so a province never picks up a same-named county.
+     */
+    private function findAdminPopulation(array $geoNames, ?string $countryIso2, object $state, string $level): ?int
+    {
+        $candidates = $geoNames['admins'][$countryIso2][$this->normalizeAdminName($state->name)] ?? [];
+        $candidates = array_filter($candidates, fn(array $c) => $c[0] === $level);
+        if ($candidates === []) {
+            return null;
+        }
+
+        if (!is_numeric($state->latitude ?? null) || !is_numeric($state->longitude ?? null)) {
+            return max(array_column($candidates, 3));
+        }
+
+        $best = null;
+        foreach ($candidates as [, $lat, $lng, $population]) {
+            $distance = $this->distanceKm((float) $state->latitude, (float) $state->longitude, $lat, $lng);
+            if ($distance <= self::GEONAMES_ADMIN_MATCH_MAX_KM && ($best === null || $distance < $best[0])) {
+                $best = [$distance, $population];
+            }
+        }
+
+        return $best[1] ?? null;
+    }
+
+    private function normalizeAdminName(string $name): string
+    {
+        $name = preg_replace(self::ADMIN_NAME_NOISE, ' ', $this->normalizeName($name));
+        $name = preg_replace('/[^a-z0-9]+/', ' ', $name);
+
+        return trim(preg_replace('/\s+/', ' ', $name));
     }
 
     /**

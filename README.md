@@ -62,6 +62,24 @@ To pull the latest upstream data instead of reusing the local cache:
 php artisan world:seed --fresh-data
 ```
 
+#### Population
+
+By default, `world:seed` also downloads GeoNames [`cities15000.zip`](https://download.geonames.org/export/dump/) (~3.4 MB) and fills `population` for cities with 15,000+ inhabitants. Countries get their population from the dr5hn data. Provinces and regions stay empty.
+
+For much wider coverage, use full population mode:
+
+```sh
+php artisan world:seed --full-population
+```
+
+⚠️ This downloads GeoNames `allCountries.zip` (**~400 MB**) and asks for confirmation first (it doesn't ask when run with `--no-interaction`). It then:
+
+- fills `population` for many more cities. Not all of them: small villages often have no population in GeoNames.
+- fills `population` for provinces and regions.
+- takes country population from GeoNames (falls back to dr5hn).
+
+You can also enable it permanently with `'full_population' => true` in `config/world.php`. Downloads are cached in `database/seeders/`.
+
 ---
 
 ## 🔍 Usage
@@ -259,7 +277,7 @@ This package provides a **locations table** designed to store structured geograp
 | `timezone`  | String | Time zone (e.g., "Asia/Tehran") |
 | `is_capital` | Boolean | Marks country capital city (default: false) |
 | `is_province_capital` | Boolean | Marks province capital cities (default: false) |
-| `population` | Big integer | Population (nullable): countries from dr5hn, cities from GeoNames `cities15000` |
+| `population` | Big integer | Population (nullable), see [Population](#population) |
 | `priority`  | Integer | Sort priority (default: 0) |
 | `center`    | POINT | Geographic coordinates |
 | `area`      | MULTIPOLYGON | Spatial data for regions |
