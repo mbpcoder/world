@@ -10,28 +10,28 @@ class SeedWorld extends Command
 {
     protected $signature = 'world:seed
         {--fresh-data : Re-download the source data file even if a local copy exists}
-        {--full-population : Download GeoNames allCountries (~400 MB) to fill population for many more cities, provinces and countries}';
+        {--extra : Extra detailed data from GeoNames (~400 MB download): population for many more cities, provinces and countries, plus country area}';
     protected $description = 'Seed the World database';
 
     public function handle()
     {
         $this->info('Seeding World data...');
 
-        $fullPopulation = $this->option('full-population') || config('world.full_population');
+        $extra = $this->option('extra') || config('world.extra');
 
         // Ask before deleting anything, so cancelling leaves the cache intact.
-        if ($fullPopulation) {
-            if (!$this->confirmFullPopulationDownload($this->option('fresh-data'))) {
+        if ($extra) {
+            if (!$this->confirmExtraDownload($this->option('fresh-data'))) {
                 $this->info('Cancelled.');
                 return self::FAILURE;
             }
-            config(['world.full_population' => true]);
+            config(['world.extra' => true]);
         }
 
         // The seeder caches downloads next to itself (inside the package),
         // so ask it where they are rather than guessing a path.
         if ($this->option('fresh-data')) {
-            foreach (WorldLocationTableSeeder::cachedDataPaths($fullPopulation) as $path) {
+            foreach (WorldLocationTableSeeder::cachedDataPaths($extra) as $path) {
                 if (file_exists($path)) {
                     unlink($path);
                 }
@@ -55,16 +55,17 @@ class SeedWorld extends Command
         return self::SUCCESS;
     }
 
-    private function confirmFullPopulationDownload(bool $freshData): bool
+    private function confirmExtraDownload(bool $freshData): bool
     {
-        $url = config('world.full_population_data_url');
+        $url = config('world.extra_data_url');
         if (!$freshData && file_exists(WorldLocationTableSeeder::geoNamesLocalPath($url))) {
             return true;
         }
 
-        $this->warn('Full population mode downloads about 400 MB of data from ' . $url . '.');
+        $this->warn('Extra data mode downloads about 400 MB of data from ' . $url . '.');
         $this->warn('Many more cities get a population (not all: small villages often have none),');
-        $this->warn('and provinces, regions and countries get their population from GeoNames.');
+        $this->warn('provinces, regions and countries get their population from GeoNames,');
+        $this->warn('and countries get their area (simplified outline).');
 
         // Non-interactive runs (e.g. --no-interaction in CI) passed the option explicitly.
         if (!$this->input->isInteractive()) {

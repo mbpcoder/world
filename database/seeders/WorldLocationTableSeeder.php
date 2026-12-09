@@ -5,7 +5,9 @@ namespace TheCoder\World\Seeders;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use TheCoder\World\Facades\World;
+use TheCoder\World\Spatial\MultiPolygon;
 use TheCoder\World\Spatial\Point;
+use TheCoder\World\Spatial\Polygon;
 use Illuminate\Database\Seeder;
 
 class WorldLocationTableSeeder extends Seeder
@@ -42,10 +44,11 @@ class WorldLocationTableSeeder extends Seeder
 
         $data = $this->loadData();
         [$stateMetadata, $regionStateIds] = $this->loadStatesMetadata();
-        $geoNames = $this->loadGeoNames($data, (bool) config('world.full_population', false));
+        $extra    = (bool) config('world.extra', false);
+        $geoNames = $this->loadGeoNames($data, $extra);
 
         $continentIdMap = $this->seedContinents($data);
-        $countryIdMap   = $this->seedCountries($data, $continentIdMap, $geoNames);
+        $countryIdMap   = $this->seedCountries($data, $continentIdMap, $geoNames, $extra);
         $this->seedProvincesAndCities($data, $continentIdMap, $countryIdMap, $stateMetadata, $regionStateIds, $geoNames);
 
         World::clearCache();
@@ -98,7 +101,7 @@ class WorldLocationTableSeeder extends Seeder
             ->toArray();
     }
 
-    private function seedCountries(array $data, array $continentIdMap, array $geoNames): array
+    private function seedCountries(array $data, array $continentIdMap, array $geoNames, bool $extra): array
     {
         $records = [];
 
@@ -121,16 +124,19 @@ class WorldLocationTableSeeder extends Seeder
                 'population'   => $geoNames['countries'][$country->iso2]
                     ?? (!empty($country->population) ? (int) $country->population : null),
                 'center'       => $this->makePoint($country->latitude ?? null, $country->longitude ?? null),
-                'area'         => null,
+                'area'         => $this->makeMultiPolygon($geoNames['shapes'][$country->iso2] ?? null),
                 'priority'     => 0,
             ];
         }
 
-        DB::table($this->tableName)->upsert(
-            $records,
-            ['source_id'],
-            ['continent_id', 'iso_code', 'english_name', 'native_name', 'timezone', 'population', 'center']
-        );
+        // Area only comes from the extra data, so a normal re-seed leaves
+        // existing areas (from an earlier --extra run, or your own) alone.
+        $updateColumns = ['continent_id', 'iso_code', 'english_name', 'native_name', 'timezone', 'population', 'center'];
+        if ($extra) {
+            $updateColumns[] = 'area';
+        }
+
+        DB::table($this->tableName)->upsert($records, ['source_id'], $updateColumns);
 
         return DB::table($this->tableName)
             ->where('type', 'country')
@@ -342,10 +348,11 @@ class WorldLocationTableSeeder extends Seeder
     }
 
     /**
-     * Load GeoNames data used for population and capitals.
+     * Load GeoNames data used for population, capitals and country area.
      *
-     * Default: cities15000 (cities only). With full population: allCountries
-     * (every populated place plus province rows) and countryInfo (countries).
+     * Default: cities15000 (cities only). With extra data: allCountries
+     * (every populated place plus province rows), countryInfo (country
+     * population) and country shapes (country area).
      * Only names that occur in the dr5hn data are indexed, to keep memory low.
      *
      * @return array{
@@ -353,14 +360,15 @@ class WorldLocationTableSeeder extends Seeder
      *     index: array<string, array<string, int[]>>,
      *     capitals: array<string, array<int, true>>,
      *     admins: array<string, array<string, array<int, array{0: string, 1: float, 2: float, 3: int}>>>,
-     *     countries: array<string, int>
+     *     countries: array<string, int>,
+     *     shapes: array<string, MultiPolygon>
      * }
      *   cities: geonameid => [lat, lng, population]; index: countryIso2 => normalized name => geonameids;
      *   capitals: countryIso2 => geonameid => true (feature code PPLC);
      *   admins: countryIso2 => normalized name => [[level, lat, lng, population], ...];
-     *   countries: countryIso2 => population
+     *   countries: countryIso2 => population; shapes: countryIso2 => country outline
      */
-    protected function loadGeoNames(array $data, bool $fullPopulation): array
+    protected function loadGeoNames(array $data, bool $extra): array
     {
         $wantedCityNames  = [];
         $wantedAdminNames = [];
@@ -373,11 +381,12 @@ class WorldLocationTableSeeder extends Seeder
             }
         }
 
-        $result = ['cities' => [], 'index' => [], 'capitals' => [], 'admins' => [], 'countries' => []];
+        $result = ['cities' => [], 'index' => [], 'capitals' => [], 'admins' => [], 'countries' => [], 'shapes' => []];
 
-        if ($fullPopulation) {
-            $handle = $this->openZippedGeoNamesFile(config('world.full_population_data_url'));
-            $result['countries'] = $this->loadGeoNamesCountryPopulations();
+        if ($extra) {
+            $handle = $this->openZippedGeoNamesFile(config('world.extra_data_url'));
+            [$result['countries'], $countryGeonameIds] = $this->loadGeoNamesCountryInfo();
+            $result['shapes'] = $this->loadGeoNamesCountryShapes($countryGeonameIds);
         } else {
             $handle = $this->openZippedGeoNamesFile(config('world.cities_population_data_url'));
         }
@@ -414,7 +423,7 @@ class WorldLocationTableSeeder extends Seeder
                         $result['capitals'][$countryIso2][$id] = true;
                     }
                 }
-            } elseif ($fullPopulation && $cols[6] === 'A' && ($cols[7] === 'ADM1' || $cols[7] === 'ADM2')) {
+            } elseif ($extra && $cols[6] === 'A' && ($cols[7] === 'ADM1' || $cols[7] === 'ADM2')) {
                 $entry = [$cols[7], (float) $cols[4], (float) $cols[5], (int) $cols[14]];
                 foreach (array_unique(array_map([$this, 'normalizeAdminName'], $names)) as $normalized) {
                     if (isset($wantedAdminNames[$countryIso2][$normalized])) {
@@ -434,7 +443,7 @@ class WorldLocationTableSeeder extends Seeder
      *
      * @return resource
      */
-    private function openZippedGeoNamesFile(?string $url)
+    private function openZippedGeoNamesFile(?string $url, ?string $entryName = null)
     {
         if (!$url) {
             throw new \RuntimeException('GeoNames data URL is not configured.');
@@ -444,7 +453,7 @@ class WorldLocationTableSeeder extends Seeder
         }
 
         $zipPath   = self::geoNamesLocalPath($url);
-        $entryName = pathinfo($zipPath, PATHINFO_FILENAME) . '.txt';
+        $entryName ??= pathinfo($zipPath, PATHINFO_FILENAME) . '.txt';
 
         if (!file_exists($zipPath)) {
             $tmpPath = $zipPath . '.part';
@@ -482,12 +491,12 @@ class WorldLocationTableSeeder extends Seeder
     }
 
     /**
-     * Every locally cached download the seeder uses. The full-population
-     * files (~400 MB) are only included when that mode is in use.
+     * Every locally cached download the seeder uses. The extra-data files
+     * (~400 MB) are only included when that mode is in use.
      *
      * @return string[]
      */
-    public static function cachedDataPaths(bool $fullPopulation = false): array
+    public static function cachedDataPaths(bool $extra = false): array
     {
         $paths = [
             self::locationsDataPath(),
@@ -495,18 +504,20 @@ class WorldLocationTableSeeder extends Seeder
             self::geoNamesLocalPath(config('world.cities_population_data_url')),
         ];
 
-        if ($fullPopulation) {
-            $paths[] = self::geoNamesLocalPath(config('world.full_population_data_url'));
+        if ($extra) {
+            $paths[] = self::geoNamesLocalPath(config('world.extra_data_url'));
             $paths[] = self::geoNamesLocalPath(config('world.country_info_data_url'));
+            $paths[] = self::geoNamesLocalPath(config('world.country_shapes_data_url'));
         }
 
         return $paths;
     }
 
     /**
-     * @return array<string, int> countryIso2 => population
+     * @return array{0: array<string, int>, 1: array<int, string>}
+     *         [countryIso2 => population, geonameid => countryIso2]
      */
-    private function loadGeoNamesCountryPopulations(): array
+    private function loadGeoNamesCountryInfo(): array
     {
         $url = config('world.country_info_data_url');
         if (!$url) {
@@ -518,8 +529,10 @@ class WorldLocationTableSeeder extends Seeder
             throw new \RuntimeException("Failed to download country info from: {$url}");
         }
 
-        // Columns: 0 ISO (2-letter), 7 population. Lines starting with # are comments.
+        // Columns: 0 ISO (2-letter), 7 population, 16 geonameid.
+        // Lines starting with # are comments.
         $populations = [];
+        $geonameIds  = [];
         foreach (file($localPath, FILE_IGNORE_NEW_LINES) as $line) {
             if ($line === '' || $line[0] === '#') {
                 continue;
@@ -528,14 +541,80 @@ class WorldLocationTableSeeder extends Seeder
             if (count($cols) > 7 && (int) $cols[7] > 0) {
                 $populations[$cols[0]] = (int) $cols[7];
             }
+            if (count($cols) > 16 && (int) $cols[16] > 0) {
+                $geonameIds[(int) $cols[16]] = $cols[0];
+            }
         }
 
-        return $populations;
+        return [$populations, $geonameIds];
+    }
+
+    /**
+     * Country outlines from GeoNames' simplified shapes file (GeoJSON,
+     * coordinates rounded to 3 decimals). Only outer rings are kept: the
+     * package's spatial classes have no notion of holes.
+     *
+     * @param array<int, string> $countryGeonameIds geonameid => countryIso2
+     * @return array<string, MultiPolygon> countryIso2 => outline
+     */
+    private function loadGeoNamesCountryShapes(array $countryGeonameIds): array
+    {
+        $url = config('world.country_shapes_data_url');
+        if (!$url) {
+            throw new \RuntimeException('world.country_shapes_data_url is not configured.');
+        }
+
+        $handle = $this->openZippedGeoNamesFile($url, pathinfo(basename(parse_url($url, PHP_URL_PATH)), PATHINFO_FILENAME));
+        $json   = stream_get_contents($handle);
+        fclose($handle);
+
+        $collection = json_decode($json);
+        if (!isset($collection->features)) {
+            throw new \RuntimeException("Invalid GeoJSON in: {$url}");
+        }
+
+        $shapes = [];
+        foreach ($collection->features as $feature) {
+            $countryIso2 = $countryGeonameIds[(int) ($feature->properties->geoNameId ?? 0)] ?? null;
+            $geometry    = $feature->geometry ?? null;
+            if ($countryIso2 === null || $geometry === null) {
+                continue;
+            }
+
+            $polygons = match ($geometry->type) {
+                'Polygon'      => [$geometry->coordinates],
+                'MultiPolygon' => $geometry->coordinates,
+                default        => [],
+            };
+
+            $multiPolygon = new MultiPolygon();
+            foreach ($polygons as $rings) {
+                $outerRing = $rings[0] ?? [];
+                // GeoJSON rings repeat the first point at the end; Polygon closes itself.
+                array_pop($outerRing);
+                if (count($outerRing) < 3) {
+                    continue;
+                }
+
+                $polygon = new Polygon();
+                foreach ($outerRing as [$longitude, $latitude]) {
+                    // The package stores points as "latitude longitude".
+                    $polygon->addPoint(new Point($latitude, $longitude));
+                }
+                $multiPolygon->addPolygon($polygon);
+            }
+
+            if ($multiPolygon->polygons !== []) {
+                $shapes[$countryIso2] = $multiPolygon;
+            }
+        }
+
+        return $shapes;
     }
 
     /**
      * Population of a dr5hn state from the same-named GeoNames ADM1/ADM2 row
-     * in the same country (only loaded with full population). Only rows of
+     * in the same country (only loaded with extra data). Only rows of
      * the given level count, so a province never picks up a same-named county.
      */
     private function findAdminPopulation(array $geoNames, ?string $countryIso2, object $state, string $level): ?int
@@ -650,6 +729,17 @@ class WorldLocationTableSeeder extends Seeder
         $y = deg2rad($lat2 - $lat1);
 
         return sqrt($x * $x + $y * $y) * 6371;
+    }
+
+    private function makeMultiPolygon(?MultiPolygon $multiPolygon)
+    {
+        if ($multiPolygon === null) {
+            return null;
+        }
+        // SQLite and PostgreSQL store the spatial columns as plain WKT text.
+        return in_array(DB::connection()->getDriverName(), ['pgsql', 'sqlite'])
+            ? $multiPolygon->toWKT()
+            : $multiPolygon->getSqlFromText();
     }
 
     private function makePoint($latitude, $longitude)

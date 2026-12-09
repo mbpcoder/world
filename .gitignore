@@ -9,3 +9,4 @@
 /database/seeders/allCountries.zip
 /database/seeders/countryInfo.txt
 /database/seeders/*.part
+/database/seeders/shapes_simplified_low.json.zip

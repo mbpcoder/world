@@ -120,4 +120,41 @@ class LocationFactoryTest extends TestCase
     {
         $this->assertTrue((new LocationFactory())->makeFromCollection(collect())->isEmpty());
     }
+
+    public function test_make_parses_wkt_area()
+    {
+        $location = (new LocationFactory())->make($this->entity([
+            'area' => 'MULTIPOLYGON(((1 2,3 4,5 6,1 2)),((7 8,9 10,11 12,7 8)))',
+        ]));
+
+        $this->assertInstanceOf(\TheCoder\World\Spatial\MultiPolygon::class, $location->area);
+        $this->assertCount(2, $location->area->polygons);
+        $this->assertSame(1.0, $location->area->polygons[0]->getPoints()[0]->getLatitude());
+        $this->assertSame(2.0, $location->area->polygons[0]->getPoints()[0]->getLongitude());
+    }
+
+    public function test_make_parses_mysql_binary_area()
+    {
+        // MySQL internal format: SRID + WKB MultiPolygon with one triangle.
+        $ring = [[1.5, 2.5], [3.5, 4.5], [5.5, 6.5], [1.5, 2.5]];
+        $wkb = pack('V', 0)
+            . pack('C', 1) . pack('V', 6) . pack('V', 1)
+            . pack('C', 1) . pack('V', 3) . pack('V', 1)
+            . pack('V', count($ring));
+        foreach ($ring as [$x, $y]) {
+            $wkb .= pack('e', $x) . pack('e', $y);
+        }
+
+        $location = (new LocationFactory())->make($this->entity(['area' => $wkb]));
+
+        $points = $location->area->polygons[0]->getPoints();
+        $this->assertCount(4, $points);
+        $this->assertSame(3.5, $points[1]->getLatitude());
+        $this->assertSame(4.5, $points[1]->getLongitude());
+    }
+
+    public function test_make_with_null_area_gives_null()
+    {
+        $this->assertNull((new LocationFactory())->make($this->entity(['area' => null]))->area);
+    }
 }

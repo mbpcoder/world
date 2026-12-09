@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\DB;
 use TheCoder\World\Seeders\WorldLocationTableSeeder;
 use TheCoder\World\Tests\TestCase;
 
-class FullPopulationTest extends TestCase
+class ExtraDataTest extends TestCase
 {
     private function population(string $type, string $name, string $countryIso3): ?int
     {
@@ -28,15 +28,15 @@ class FullPopulationTest extends TestCase
         return DB::table($table)->where('type', 'city')->where('country_id', $countryId)->whereNotNull('population')->count();
     }
 
-    public function test_full_population_fills_provinces_and_more_cities()
+    public function test_extra_fills_provinces_more_cities_and_country_area()
     {
         $citiesBefore = $this->citiesWithPopulation('IRN');
 
         // GeoNames' per-country file has the same format as allCountries.zip
         // but is only ~13 MB, so the test doesn't download 400 MB.
         config([
-            'world.full_population'          => true,
-            'world.full_population_data_url' => 'https://download.geonames.org/export/dump/IR.zip',
+            'world.extra'          => true,
+            'world.extra_data_url' => 'https://download.geonames.org/export/dump/IR.zip',
         ]);
 
         try {
@@ -50,11 +50,27 @@ class FullPopulationTest extends TestCase
                 DB::table(config('world.table_name'))->where('type', 'country')->where('iso_code', 'IRN')->value('population')
             );
 
+            // Country area from GeoNames shapes (all countries, not only Iran).
+            $iran = \TheCoder\World\Facades\World::countries()->byEnglishName('Iran')->first();
+            $this->assertNotNull($iran->area);
+            $this->assertNotEmpty($iran->area->polygons);
+            // Points are stored "lat lng": Iran lies around 25-40N, 44-63E.
+            $point = $iran->area->polygons[0]->getPoints()[0];
+            $this->assertGreaterThan(24, $point->getLatitude());
+            $this->assertLessThan(41, $point->getLatitude());
+            $this->assertGreaterThan(43, $point->getLongitude());
+
             // Not in the Iran-only file, so no province population.
             $this->assertNull($this->population('region', 'Lazio', 'ITA'));
         } finally {
-            config(['world.full_population' => false]);
+            config(['world.extra' => false]);
             $this->seed(WorldLocationTableSeeder::class);
+
+            // A normal re-seed keeps existing areas.
+            $this->assertNotNull(
+                DB::table(config('world.table_name'))->where('type', 'country')->where('iso_code', 'IRN')->value('area')
+            );
+            DB::table(config('world.table_name'))->update(['area' => null]);
             @unlink(WorldLocationTableSeeder::geoNamesLocalPath('https://download.geonames.org/export/dump/IR.zip'));
         }
 

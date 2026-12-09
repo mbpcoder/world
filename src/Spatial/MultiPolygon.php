@@ -24,6 +24,48 @@ class MultiPolygon
         return $this;
     }
 
+    /**
+     * Parse MySQL's internal geometry format: a 4-byte SRID followed by WKB.
+     * Coordinates are read in stored order (the package stores "lat lng").
+     */
+    public function parseBinary(string $binary): static
+    {
+        $offset = 4; // SRID
+
+        [$littleEndian, $offset] = $this->readByteOrder($binary, $offset);
+        [, $offset] = $this->readUInt32($binary, $offset, $littleEndian); // geometry type (6)
+        [$polygonCount, $offset] = $this->readUInt32($binary, $offset, $littleEndian);
+
+        for ($p = 0; $p < $polygonCount; $p++) {
+            [$polygonLittleEndian, $offset] = $this->readByteOrder($binary, $offset);
+            [, $offset] = $this->readUInt32($binary, $offset, $polygonLittleEndian); // geometry type (3)
+            [$ringCount, $offset] = $this->readUInt32($binary, $offset, $polygonLittleEndian);
+
+            $polygon = new Polygon();
+            for ($r = 0; $r < $ringCount; $r++) {
+                [$pointCount, $offset] = $this->readUInt32($binary, $offset, $polygonLittleEndian);
+                for ($i = 0; $i < $pointCount; $i++) {
+                    $coordinates = unpack($polygonLittleEndian ? 'e2' : 'E2', $binary, $offset);
+                    $offset += 16;
+                    $polygon->addPoint(new Point($coordinates[1], $coordinates[2]));
+                }
+            }
+            $this->addPolygon($polygon);
+        }
+
+        return $this;
+    }
+
+    private function readByteOrder(string $binary, int $offset): array
+    {
+        return [unpack('C', $binary, $offset)[1] === 1, $offset + 1];
+    }
+
+    private function readUInt32(string $binary, int $offset, bool $littleEndian): array
+    {
+        return [unpack($littleEndian ? 'V' : 'N', $binary, $offset)[1], $offset + 4];
+    }
+
     public function toArray(): array
     {
         $multiPolygon = [];

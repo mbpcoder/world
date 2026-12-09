@@ -31,18 +31,18 @@ class SeedWorldCommandTest extends TestCase
         $this->assertTrue($definition->hasOption('fresh-data'));
     }
 
-    public function test_seed_command_exposes_full_population_option()
+    public function test_seed_command_exposes_extra_option()
     {
         $definition = $this->app->make(\Illuminate\Contracts\Console\Kernel::class)->all()['world:seed']->getDefinition();
 
-        $this->assertTrue($definition->hasOption('full-population'));
+        $this->assertTrue($definition->hasOption('extra'));
     }
 
-    public function test_full_population_asks_for_confirmation_and_can_be_cancelled()
+    public function test_extra_asks_for_confirmation_and_can_be_cancelled()
     {
-        config(['world.full_population_data_url' => 'https://download.geonames.org/export/dump/not-downloaded-yet.zip']);
+        config(['world.extra_data_url' => 'https://download.geonames.org/export/dump/not-downloaded-yet.zip']);
 
-        $this->artisan('world:seed', ['--full-population' => true])
+        $this->artisan('world:seed', ['--extra' => true])
             ->expectsOutputToContain('400 MB')
             ->expectsConfirmation('Continue with the download?', 'no')
             ->expectsOutputToContain('Cancelled')
@@ -69,19 +69,19 @@ class SeedWorldCommandTest extends TestCase
         }
     }
 
-    public function test_cached_data_paths_only_include_full_population_files_when_asked()
+    public function test_cached_data_paths_only_include_extra_files_when_asked()
     {
-        $allCountries = \TheCoder\World\Seeders\WorldLocationTableSeeder::geoNamesLocalPath(config('world.full_population_data_url'));
+        $allCountries = \TheCoder\World\Seeders\WorldLocationTableSeeder::geoNamesLocalPath(config('world.extra_data_url'));
 
         $this->assertNotContains($allCountries, \TheCoder\World\Seeders\WorldLocationTableSeeder::cachedDataPaths());
         $this->assertContains($allCountries, \TheCoder\World\Seeders\WorldLocationTableSeeder::cachedDataPaths(true));
     }
 
-    public function test_cancelling_full_population_with_fresh_data_keeps_the_cache()
+    public function test_cancelling_extra_with_fresh_data_keeps_the_cache()
     {
         $paths = \TheCoder\World\Seeders\WorldLocationTableSeeder::cachedDataPaths();
 
-        $this->artisan('world:seed', ['--full-population' => true, '--fresh-data' => true])
+        $this->artisan('world:seed', ['--extra' => true, '--fresh-data' => true])
             ->expectsConfirmation('Continue with the download?', 'no')
             ->assertExitCode(1);
 

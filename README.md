@@ -56,7 +56,7 @@ This will populate the database with continents, countries, provinces, and citie
 
 The data is downloaded once from [`dr5hn/countries-states-cities-database`](https://github.com/dr5hn/countries-states-cities-database) and cached locally in the package's `database/seeders/` folder. Re-running `world:seed` upserts records by a stable `source_id`, so existing rows keep their `id` — safe to run again after the upstream data changes.
 
-To pull the latest upstream data instead of reusing the local cache (with `--full-population`, this also re-downloads the ~400 MB GeoNames file):
+To pull the latest upstream data instead of reusing the local cache (with `--extra`, this also re-downloads the ~400 MB GeoNames file):
 
 ```sh
 php artisan world:seed --fresh-data
@@ -66,10 +66,10 @@ php artisan world:seed --fresh-data
 
 By default, `world:seed` also downloads GeoNames [`cities15000.zip`](https://download.geonames.org/export/dump/) (~3.4 MB) and fills `population` for cities with 15,000+ inhabitants. Countries get their population from the dr5hn data. Provinces and regions stay empty.
 
-For much wider coverage, use full population mode:
+#### Extra detailed data
 
 ```sh
-php artisan world:seed --full-population
+php artisan world:seed --extra
 ```
 
 ⚠️ This downloads GeoNames `allCountries.zip` (**~400 MB**) and asks for confirmation first (it doesn't ask when run with `--no-interaction`). It then:
@@ -77,8 +77,11 @@ php artisan world:seed --full-population
 - fills `population` for many more cities. Not all of them: small villages often have no population in GeoNames.
 - fills `population` for provinces and regions.
 - takes country population from GeoNames (falls back to dr5hn).
+- fills `area` for countries from GeoNames' simplified outlines (`shapes_simplified_low.json.zip`, ~1.3 MB; coordinates rounded to 3 decimals, holes such as enclaves are not kept). GeoNames has no province or city outlines.
 
-You can also enable it permanently with `'full_population' => true` in `config/world.php`. Downloads are cached in the package's `database/seeders/` folder.
+A normal re-seed (without `--extra`) leaves existing `area` values alone.
+
+You can also enable it permanently with `'extra' => true` in `config/world.php`. Downloads are cached in the package's `database/seeders/` folder.
 
 ---
 
