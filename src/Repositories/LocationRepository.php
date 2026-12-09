@@ -15,18 +15,22 @@ trait LocationRepository
 {
     protected Builder $query;
 
+    // Number of wheres getNewQuery() adds itself (type, deleted_at).
+    protected int $baseWhereCount = 0;
+
     protected function getNewQuery(): Builder
     {
-        $this->query = DB::table(config('world.table_name'));
+        $this->query = DB::table(config('world.table_name'))->whereNull('deleted_at');
         if ($this->locationType !== null) {
             $this->query->where('type', $this->locationType->value);
         }
+        $this->baseWhereCount = count($this->query->wheres);
         return $this->query;
     }
 
     protected function hasWhereConditions(): bool
     {
-        return count($this->query->wheres) > 1;
+        return count($this->query->wheres) > $this->baseWhereCount;
     }
 
     protected function cachePut(string|null $cacheKey, mixed $data): void

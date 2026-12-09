@@ -20,6 +20,8 @@ use TheCoder\World\Repositories\RegionRepository;
  * @method static RegionRepository regions(int|string|null $region = null)
  * @method static CityRepository cities(int|string|null $city = null)
  * @method static void clearCache()
+ * @method static int delete(Location|int|array $locations)
+ * @method static int restore(Location|int|array $locations)
  * @method static Collection get()
  * @method static Location|null first()
  * @method static int count()

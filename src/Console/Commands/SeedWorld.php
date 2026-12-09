@@ -10,6 +10,7 @@ class SeedWorld extends Command
 {
     protected $signature = 'world:seed
         {--fresh-data : Re-download the source data file even if a local copy exists}
+        {--overwrite : Replace values you edited with the source data (deleted rows stay deleted)}
         {--extra : Extra detailed data from GeoNames (~400 MB download): population for many more cities, provinces and countries, plus country area}';
     protected $description = 'Seed the World database';
 
@@ -26,6 +27,10 @@ class SeedWorld extends Command
                 return self::FAILURE;
             }
             config(['world.extra' => true]);
+        }
+
+        if ($this->option('overwrite')) {
+            config(['world.overwrite' => true]);
         }
 
         // The seeder caches downloads next to itself (inside the package),

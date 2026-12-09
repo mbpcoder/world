@@ -27,6 +27,14 @@ class WorldLocationTableSeeder extends Seeder
     // e.g. dr5hn "Tehran" matches GeoNames "Tehran Province".
     private const ADMIN_NAME_NOISE = '/\b(province|provincia|provincie|region|regione|state|county|oblast|prefecture|governorate|department|departement|district|ostan-e|ostan|il|land|metropolitan city of|citta metropolitana di|of|di|de|del|della)\b/';
 
+    private const CITY_UPDATE_COLUMNS = ['continent_id', 'country_id', 'region_id', 'province_id', 'english_name', 'native_name', 'timezone', 'center', 'is_capital', 'population'];
+
+    // Columns that make up seed_hash. Only columns the seeder owns: not
+    // priority, is_province_capital or area, so editing those doesn't
+    // count as an edit. Bump SEED_HASH_VERSION when this list changes.
+    private const HASHED_COLUMNS = ['continent_id', 'country_id', 'region_id', 'province_id', 'iso_code', 'type', 'english_name', 'native_name', 'timezone', 'is_capital', 'population', 'center'];
+    private const SEED_HASH_VERSION = 'v1';
+
     // Maps dr5hn region/subregion to our continent ISO codes and names.
     private const CONTINENT_MAP = [
         'Africa'  => ['iso_code' => 'AF', 'name' => 'Africa'],
@@ -88,11 +96,7 @@ class WorldLocationTableSeeder extends Seeder
             ];
         }
 
-        DB::table($this->tableName)->upsert(
-            $records,
-            ['source_id'],
-            ['iso_code', 'english_name', 'native_name']
-        );
+        $this->writeRecords($records, ['iso_code', 'english_name', 'native_name']);
 
         return DB::table($this->tableName)
             ->where('type', 'continent')
@@ -124,7 +128,7 @@ class WorldLocationTableSeeder extends Seeder
                 'population'   => $geoNames['countries'][$country->iso2]
                     ?? (!empty($country->population) ? (int) $country->population : null),
                 'center'       => $this->makePoint($country->latitude ?? null, $country->longitude ?? null),
-                'area'         => $this->makeMultiPolygon($geoNames['shapes'][$country->iso2] ?? null),
+                'area'         => $geoNames['shapes'][$country->iso2] ?? null,
                 'priority'     => 0,
             ];
         }
@@ -136,7 +140,7 @@ class WorldLocationTableSeeder extends Seeder
             $updateColumns[] = 'area';
         }
 
-        DB::table($this->tableName)->upsert($records, ['source_id'], $updateColumns);
+        $this->writeRecords($records, $updateColumns);
 
         return DB::table($this->tableName)
             ->where('type', 'country')
@@ -233,9 +237,8 @@ class WorldLocationTableSeeder extends Seeder
                     ];
                 }
 
-                DB::table($this->tableName)->upsert(
+                $this->writeRecords(
                     $regionRecords,
-                    ['source_id'],
                     ['continent_id', 'country_id', 'type', 'english_name', 'native_name', 'timezone', 'population', 'center']
                 );
 
@@ -273,9 +276,8 @@ class WorldLocationTableSeeder extends Seeder
                 ];
             }
 
-            DB::table($this->tableName)->upsert(
+            $this->writeRecords(
                 $provinceRecords,
-                ['source_id'],
                 ['continent_id', 'country_id', 'region_id', 'type', 'english_name', 'native_name', 'timezone', 'population', 'center']
             );
 
@@ -327,22 +329,14 @@ class WorldLocationTableSeeder extends Seeder
                     ];
 
                     if (count($cityRecords) >= 500) {
-                        DB::table($this->tableName)->upsert(
-                            $cityRecords,
-                            ['source_id'],
-                            ['continent_id', 'country_id', 'region_id', 'province_id', 'english_name', 'native_name', 'timezone', 'center', 'is_capital', 'population']
-                        );
+                        $this->writeRecords($cityRecords, self::CITY_UPDATE_COLUMNS);
                         $cityRecords = [];
                     }
                 }
             }
 
             if (!empty($cityRecords)) {
-                DB::table($this->tableName)->upsert(
-                    $cityRecords,
-                    ['source_id'],
-                    ['continent_id', 'country_id', 'region_id', 'province_id', 'english_name', 'native_name', 'timezone', 'center', 'is_capital', 'population']
-                );
+                $this->writeRecords($cityRecords, self::CITY_UPDATE_COLUMNS);
             }
         }
     }
@@ -731,30 +725,133 @@ class WorldLocationTableSeeder extends Seeder
         return sqrt($x * $x + $y * $y) * 6371;
     }
 
-    private function makeMultiPolygon(?MultiPolygon $multiPolygon)
+    private function makePoint($latitude, $longitude): ?Point
     {
-        if ($multiPolygon === null) {
+        if (!is_numeric($latitude) || !is_numeric($longitude)) {
             return null;
         }
-        // SQLite and PostgreSQL store the spatial columns as plain WKT text.
-        return in_array(DB::connection()->getDriverName(), ['pgsql', 'sqlite'])
-            ? $multiPolygon->toWKT()
-            : $multiPolygon->getSqlFromText();
+        return new Point((float) $latitude, (float) $longitude);
     }
 
-    private function makePoint($latitude, $longitude)
+    /**
+     * Insert new rows and update existing ones, respecting user changes:
+     * - soft-deleted rows (deleted_at set) are never touched;
+     * - edited rows (current values no longer match seed_hash) only get
+     *   their empty (null) columns filled, unless overwrite is enabled;
+     * - everything else is updated and gets a fresh seed_hash.
+     *
+     * @param array<int, array<string, mixed>> $records 'center' as Point|null, 'area' as MultiPolygon|null
+     */
+    private function writeRecords(array $records, array $updateColumns): void
     {
-        if ($latitude === null || $latitude === '' || $longitude === null || $longitude === '') {
+        $hashedColumns = array_values(array_intersect(self::HASHED_COLUMNS, $updateColumns));
+        $overwrite     = (bool) config('world.overwrite', false);
+
+        foreach (array_chunk($records, 500) as $chunk) {
+            $existing = DB::table($this->tableName)
+                ->whereIn('source_id', array_column($chunk, 'source_id'))
+                ->get(array_unique(array_merge(['id', 'source_id', 'seed_hash', 'deleted_at'], $updateColumns)))
+                ->keyBy('source_id');
+
+            $upserts = [];
+            foreach ($chunk as $record) {
+                $record['seed_hash'] = $this->seedHash($record, $hashedColumns);
+                $row = $existing[$record['source_id']] ?? null;
+
+                if ($row !== null && $row->deleted_at !== null) {
+                    continue;
+                }
+
+                // Rows seeded before seed_hash existed have no hash: treat as unedited.
+                $edited = $row !== null
+                    && !$overwrite
+                    && $row->seed_hash !== null
+                    && $row->seed_hash !== $this->seedHash((array) $row, $hashedColumns);
+
+                if (!$edited) {
+                    $upserts[] = $this->toDatabaseValues($record);
+                    continue;
+                }
+
+                $fill = [];
+                foreach ($updateColumns as $column) {
+                    if ($row->{$column} === null && $record[$column] !== null) {
+                        $fill[$column] = $record[$column];
+                    }
+                }
+                if ($fill !== []) {
+                    DB::table($this->tableName)->where('id', $row->id)->update($this->toDatabaseValues($fill));
+                }
+            }
+
+            if ($upserts !== []) {
+                DB::table($this->tableName)->upsert($upserts, ['source_id'], array_merge($updateColumns, ['seed_hash']));
+            }
+        }
+    }
+
+    /**
+     * Hash of the given columns, normalized so that the values the seeder
+     * writes and the values the database returns (e.g. "1" vs true, WKT vs
+     * MySQL binary for center) hash the same.
+     */
+    private function seedHash(array $values, array $columns): string
+    {
+        $normalized = [];
+        foreach ($columns as $column) {
+            $normalized[$column] = $this->normalizeForHash($column, $values[$column] ?? null);
+        }
+
+        return self::SEED_HASH_VERSION . ':' . sha1(json_encode($normalized));
+    }
+
+    private function normalizeForHash(string $column, mixed $value): mixed
+    {
+        if ($value === null) {
             return null;
         }
-        $point = new Point((float) $latitude, (float) $longitude);
-        if ($point->isEmpty()) {
-            return null;
+
+        return match ($column) {
+            'center'     => $this->normalizePointForHash($value),
+            'is_capital' => (bool) $value,
+            'continent_id', 'country_id', 'region_id', 'province_id', 'population' => (int) $value,
+            default      => (string) $value,
+        };
+    }
+
+    private function normalizePointForHash(mixed $value): ?string
+    {
+        if (!$value instanceof Point) {
+            $value = stripos((string) $value, 'point') === 0
+                ? (new Point())->parse($value)
+                : (new Point())->parseBinary($value);
         }
-        // SQLite and PostgreSQL store the spatial columns as plain WKT text.
-        return in_array(DB::connection()->getDriverName(), ['pgsql', 'sqlite'])
-            ? $point->toWKT()
-            : $point->getSqlFromText();
+
+        return $value->isEmpty() ? null : sprintf('%.7F %.7F', $value->getLatitude(), $value->getLongitude());
+    }
+
+    /**
+     * Convert spatial objects to what the database driver stores.
+     */
+    private function toDatabaseValues(array $values): array
+    {
+        $plainText = in_array(DB::connection()->getDriverName(), ['pgsql', 'sqlite']);
+
+        foreach (['center', 'area'] as $column) {
+            if (!array_key_exists($column, $values) || $values[$column] === null) {
+                continue;
+            }
+            /** @var Point|MultiPolygon $geometry */
+            $geometry = $values[$column];
+            if ($geometry instanceof Point && $geometry->isEmpty()) {
+                $values[$column] = null;
+                continue;
+            }
+            // SQLite and PostgreSQL store the spatial columns as plain WKT text.
+            $values[$column] = $plainText ? $geometry->toWKT() : $geometry->getSqlFromText();
+        }
+
+        return $values;
     }
 
     private function continentKey(object $country): string

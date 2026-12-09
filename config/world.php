@@ -12,6 +12,10 @@ return [
     'extra_data_url' => 'https://download.geonames.org/export/dump/allCountries.zip',
     'country_info_data_url' => 'https://download.geonames.org/export/dump/countryInfo.txt',
     'country_shapes_data_url' => 'https://download.geonames.org/export/dump/shapes_simplified_low.json.zip',
+    // Re-seeding keeps your edits (detected via seed_hash) and only fills their empty columns.
+    // Set to true (or use world:seed --overwrite) to replace edited values with the source data.
+    // Soft-deleted rows stay deleted either way.
+    'overwrite' => false,
     'cache' => [
         'enabled' => true,
         'prefix' => 'thecoder-world-',

@@ -3,6 +3,7 @@
 namespace TheCoder\World;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use TheCoder\World\Repositories\CityRepository;
 use TheCoder\World\Repositories\ContinentRepository;
 use TheCoder\World\Repositories\CountryRepository;
@@ -60,6 +61,56 @@ class World extends Repository
     public function provinceCapitals(): CityRepository
     {
         return $this->cities()->provinceCapitals();
+    }
+
+    /**
+     * Soft-delete locations: they disappear from every query, and the seeder
+     * won't bring them back. Children (e.g. a deleted province's cities) are
+     * not deleted.
+     *
+     * @param Location|int|array<Location|int> $locations
+     * @return int number of rows deleted
+     */
+    public function delete(Location|int|array $locations): int
+    {
+        $count = DB::table(config('world.table_name'))
+            ->whereIn('id', $this->locationIds($locations))
+            ->whereNull('deleted_at')
+            ->update(['deleted_at' => \Illuminate\Support\Carbon::now()]);
+
+        $this->clearCache();
+
+        return $count;
+    }
+
+    /**
+     * Undo delete(). Restored rows are updated again by the next seed.
+     *
+     * @param Location|int|array<Location|int> $locations
+     * @return int number of rows restored
+     */
+    public function restore(Location|int|array $locations): int
+    {
+        $count = DB::table(config('world.table_name'))
+            ->whereIn('id', $this->locationIds($locations))
+            ->whereNotNull('deleted_at')
+            ->update(['deleted_at' => null]);
+
+        $this->clearCache();
+
+        return $count;
+    }
+
+    /**
+     * @param Location|int|array<Location|int> $locations
+     * @return int[]
+     */
+    private function locationIds(Location|int|array $locations): array
+    {
+        return array_map(
+            fn(Location|int $location) => $location instanceof Location ? $location->id : $location,
+            is_array($locations) ? $locations : [$locations]
+        );
     }
 
     public function clearCache(): void

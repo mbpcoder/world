@@ -62,6 +62,23 @@ To pull the latest upstream data instead of reusing the local cache (with `--ext
 php artisan world:seed --fresh-data
 ```
 
+#### Your edits and deletions survive re-seeding
+
+Each seeded row stores `seed_hash`, a hash of the values the seeder wrote. On the next `world:seed`:
+
+- **Unedited rows** are updated with the latest source data.
+- **Edited rows** (values no longer match `seed_hash`) keep your values; only their empty (`null`) columns are filled. This also catches edits made with raw SQL.
+- **Deleted rows** (see below) are skipped and stay deleted.
+- **Rows you added yourself** (no `source_id`) are never touched.
+
+`priority`, `is_province_capital` and `area` aren't part of the hash, so changing them doesn't mark a row as edited.
+
+To replace your edited values with the source data (deleted rows stay deleted):
+
+```sh
+php artisan world:seed --overwrite
+```
+
 #### Population
 
 By default, `world:seed` also downloads GeoNames [`cities15000.zip`](https://download.geonames.org/export/dump/) (~3.4 MB) and fills `population` for cities with 15,000+ inhabitants. Countries get their population from the dr5hn data. Provinces and regions stay empty.
@@ -158,6 +175,19 @@ $tehranCapital = World::provinces('Tehran')->capital();
 ```
 
 Province capitals are cities with `is_province_capital = true`. The seeded data source has no province capital information, so this column is empty until you populate it.
+
+### Delete & Restore
+
+Deleting is a soft delete: the row gets a `deleted_at` date, disappears from every query, and isn't brought back by `world:seed`.
+
+```php
+World::delete($locationId);          // int, Location, or an array of them
+World::delete([$city1, $city2->id]);
+
+World::restore($locationId);         // back in queries, updated again by the next seed
+```
+
+Both return the number of affected rows. Deleting a province or country doesn't delete its cities.
 
 ### Sorting & Pagination
 
@@ -282,8 +312,10 @@ This package provides a **locations table** designed to store structured geograp
 | `is_province_capital` | Boolean | Marks province capital cities (default: false) |
 | `population` | Big integer | Population (nullable), see [Population](#population) |
 | `priority`  | Integer | Sort priority (default: 0) |
+| `seed_hash` | String | Hash of the last seeded values, used to detect your edits |
 | `center`    | POINT | Geographic coordinates |
 | `area`      | MULTIPOLYGON | Spatial data for regions |
+| `deleted_at` | Timestamp | Soft-delete date (nullable) |
 
 ✅ **Indexed for fast queries**  
 ✅ **Supports geographic coordinates & boundaries**
