@@ -62,6 +62,17 @@ To pull the latest upstream data instead of reusing the local cache (with `--ext
 php artisan world:seed --fresh-data
 ```
 
+#### Backup before re-seeding
+
+When the table already has data, `world:seed` shows a red warning and asks whether to copy the table to a backup table first (e.g. `locations_backup_20261210_153000`). The copy is plain SQL (`CREATE TABLE ... AS SELECT`), so it works on MySQL, PostgreSQL and SQLite. It holds the data only, without indexes. Drop it yourself when you no longer need it.
+
+```sh
+php artisan world:seed --backup      # make the backup without asking
+php artisan world:seed --no-backup   # skip it without asking
+```
+
+In non-interactive runs (e.g. `--no-interaction`) no backup is made unless you pass `--backup`. If the backup fails, nothing is seeded.
+
 #### Your edits and deletions survive re-seeding
 
 Each seeded row stores `seed_hash`, a hash of the values the seeder wrote. On the next `world:seed`:

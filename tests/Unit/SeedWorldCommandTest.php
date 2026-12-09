@@ -9,7 +9,7 @@ class SeedWorldCommandTest extends TestCase
 {
     public function test_seed_command_succeeds_and_reports_progress()
     {
-        $this->artisan('world:seed')
+        $this->artisan('world:seed', ['--no-backup' => true])
             ->expectsOutputToContain('Seeding World data')
             ->expectsOutputToContain('World data seeded successfully')
             ->assertExitCode(0);
@@ -19,7 +19,7 @@ class SeedWorldCommandTest extends TestCase
     {
         $before = DB::table(config('world.table_name'))->count();
 
-        $this->artisan('world:seed')->assertExitCode(0);
+        $this->artisan('world:seed', ['--no-backup' => true])->assertExitCode(0);
 
         $this->assertSame($before, DB::table(config('world.table_name'))->count());
     }
@@ -58,7 +58,7 @@ class SeedWorldCommandTest extends TestCase
         }
         clearstatcache();
 
-        $this->artisan('world:seed', ['--fresh-data' => true])
+        $this->artisan('world:seed', ['--fresh-data' => true, '--no-backup' => true])
             ->expectsOutputToContain('Downloading data from')
             ->assertExitCode(0);
 
@@ -88,5 +88,77 @@ class SeedWorldCommandTest extends TestCase
         foreach ($paths as $path) {
             $this->assertFileExists($path);
         }
+    }
+
+    private function backupTables(): array
+    {
+        $prefix = config('world.table_name') . '_backup_';
+
+        return array_values(array_filter(
+            array_column(\Illuminate\Support\Facades\Schema::getTables(), 'name'),
+            fn($name) => str_starts_with($name, $prefix)
+        ));
+    }
+
+    private function dropBackupTables(): void
+    {
+        foreach ($this->backupTables() as $table) {
+            \Illuminate\Support\Facades\Schema::drop($table);
+        }
+    }
+
+    public function test_reseeding_warns_and_creates_a_backup_table_when_confirmed()
+    {
+        try {
+            $this->artisan('world:seed')
+                ->expectsOutputToContain('WARNING: re-seeding updates the existing rows')
+                ->expectsOutputToContain('Make a backup of the table')
+                ->expectsConfirmation('Create a backup table first?', 'yes')
+                ->expectsOutputToContain('Backup created:')
+                ->assertExitCode(0);
+
+            $backups = $this->backupTables();
+            $this->assertCount(1, $backups);
+            $this->assertSame(DB::table(config('world.table_name'))->count(), DB::table($backups[0])->count());
+        } finally {
+            $this->dropBackupTables();
+        }
+    }
+
+    public function test_declining_the_backup_still_seeds_without_one()
+    {
+        $this->artisan('world:seed')
+            ->expectsConfirmation('Create a backup table first?', 'no')
+            ->expectsOutputToContain('World data seeded successfully')
+            ->assertExitCode(0);
+
+        $this->assertSame([], $this->backupTables());
+    }
+
+    public function test_backup_option_creates_a_backup_without_asking()
+    {
+        try {
+            $this->artisan('world:seed', ['--backup' => true])
+                ->expectsOutputToContain('Backup created:')
+                ->assertExitCode(0);
+
+            $this->assertCount(1, $this->backupTables());
+        } finally {
+            $this->dropBackupTables();
+        }
+    }
+
+    public function test_overwrite_shows_a_stronger_warning()
+    {
+        $this->artisan('world:seed', ['--overwrite' => true, '--no-backup' => true])
+            ->expectsOutputToContain('--overwrite replaces the values you edited')
+            ->assertExitCode(0);
+    }
+
+    public function test_backup_and_no_backup_together_fail()
+    {
+        $this->artisan('world:seed', ['--backup' => true, '--no-backup' => true])
+            ->expectsOutputToContain('either --backup or --no-backup')
+            ->assertExitCode(1);
     }
 }
