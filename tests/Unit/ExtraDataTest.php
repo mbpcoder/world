@@ -77,4 +77,36 @@ class ExtraDataTest extends TestCase
         $this->assertNull($this->population('province', 'Tehran', 'IRN'));
         $this->assertSame($citiesBefore, $this->citiesWithPopulation('IRN'));
     }
+
+    public function test_extra_area_is_fill_only_unless_overwriting()
+    {
+        $table  = config('world.table_name');
+        $custom = 'MULTIPOLYGON(((1 2,3 4,5 6,1 2)))';
+        $area   = fn(string $iso3) => DB::table($table)->where('type', 'country')->where('iso_code', $iso3)->value('area');
+
+        DB::table($table)->where('type', 'country')->where('iso_code', 'IRQ')->update(['area' => $custom]);
+
+        config([
+            'world.extra'          => true,
+            'world.extra_data_url' => 'https://download.geonames.org/export/dump/IR.zip',
+        ]);
+
+        try {
+            $this->seed(WorldLocationTableSeeder::class);
+
+            $this->assertSame($custom, $area('IRQ'), 'an existing area is kept');
+            $this->assertNotNull($area('IRN'), 'an empty area is filled');
+
+            config(['world.overwrite' => true]);
+            $this->seed(WorldLocationTableSeeder::class);
+
+            $this->assertNotNull($area('IRQ'));
+            $this->assertNotSame($custom, $area('IRQ'), 'overwrite replaces it');
+        } finally {
+            config(['world.extra' => false, 'world.overwrite' => false]);
+            $this->seed(WorldLocationTableSeeder::class);
+            DB::table($table)->update(['area' => null]);
+            @unlink(WorldLocationTableSeeder::geoNamesLocalPath('https://download.geonames.org/export/dump/IR.zip'));
+        }
+    }
 }

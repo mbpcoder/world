@@ -96,7 +96,7 @@ php artisan world:seed --extra
 - takes country population from GeoNames (falls back to dr5hn).
 - fills `area` for countries from GeoNames' simplified outlines (`shapes_simplified_low.json.zip`, ~1.3 MB; coordinates rounded to 3 decimals, holes such as enclaves are not kept). GeoNames has no province or city outlines.
 
-A normal re-seed (without `--extra`) leaves existing `area` values alone.
+`area` is fill-only: `--extra` only sets it where it's empty, so your own areas (and ones from an earlier run) are kept. A normal re-seed doesn't touch `area` at all. Use `--extra --overwrite` to replace existing areas with the GeoNames outlines.
 
 You can also enable it permanently with `'extra' => true` in `config/world.php`. Downloads are cached in the package's `database/seeders/` folder.
 

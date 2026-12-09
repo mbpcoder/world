@@ -133,14 +133,14 @@ class WorldLocationTableSeeder extends Seeder
             ];
         }
 
-        // Area only comes from the extra data, so a normal re-seed leaves
-        // existing areas (from an earlier --extra run, or your own) alone.
-        $updateColumns = ['continent_id', 'iso_code', 'english_name', 'native_name', 'timezone', 'population', 'center'];
-        if ($extra) {
-            $updateColumns[] = 'area';
-        }
-
-        $this->writeRecords($records, $updateColumns);
+        // Area only comes from the extra data and is fill-only: it never
+        // replaces an existing area (yours, or from an earlier run) unless
+        // overwrite is on. A normal seed doesn't touch it at all.
+        $this->writeRecords(
+            $records,
+            ['continent_id', 'iso_code', 'english_name', 'native_name', 'timezone', 'population', 'center'],
+            $extra ? ['area'] : []
+        );
 
         return DB::table($this->tableName)
             ->where('type', 'country')
@@ -739,10 +739,12 @@ class WorldLocationTableSeeder extends Seeder
      * - edited rows (current values no longer match seed_hash) only get
      *   their empty (null) columns filled, unless overwrite is enabled;
      * - everything else is updated and gets a fresh seed_hash.
+     * Fill-only columns are only written when empty (or with overwrite),
+     * whether or not the row was edited. They aren't part of seed_hash.
      *
      * @param array<int, array<string, mixed>> $records 'center' as Point|null, 'area' as MultiPolygon|null
      */
-    private function writeRecords(array $records, array $updateColumns): void
+    private function writeRecords(array $records, array $updateColumns, array $fillOnlyColumns = []): void
     {
         $hashedColumns = array_values(array_intersect(self::HASHED_COLUMNS, $updateColumns));
         $overwrite     = (bool) config('world.overwrite', false);
@@ -750,7 +752,7 @@ class WorldLocationTableSeeder extends Seeder
         foreach (array_chunk($records, 500) as $chunk) {
             $existing = DB::table($this->tableName)
                 ->whereIn('source_id', array_column($chunk, 'source_id'))
-                ->get(array_unique(array_merge(['id', 'source_id', 'seed_hash', 'deleted_at'], $updateColumns)))
+                ->get(array_unique(array_merge(['id', 'source_id', 'seed_hash', 'deleted_at'], $updateColumns, $fillOnlyColumns)))
                 ->keyBy('source_id');
 
             $upserts = [];
@@ -770,11 +772,17 @@ class WorldLocationTableSeeder extends Seeder
 
                 if (!$edited) {
                     $upserts[] = $this->toDatabaseValues($record);
+                }
+                if ($row === null) {
                     continue;
                 }
 
+                // Edited rows: all columns are fill-only. Unedited rows: only the
+                // fill-only ones (the upsert above skips them unless overwriting).
+                $fillColumns = $edited ? array_merge($updateColumns, $fillOnlyColumns) : ($overwrite ? [] : $fillOnlyColumns);
+
                 $fill = [];
-                foreach ($updateColumns as $column) {
+                foreach ($fillColumns as $column) {
                     if ($row->{$column} === null && $record[$column] !== null) {
                         $fill[$column] = $record[$column];
                     }
@@ -785,7 +793,8 @@ class WorldLocationTableSeeder extends Seeder
             }
 
             if ($upserts !== []) {
-                DB::table($this->tableName)->upsert($upserts, ['source_id'], array_merge($updateColumns, ['seed_hash']));
+                $upsertColumns = $overwrite ? array_merge($updateColumns, $fillOnlyColumns) : $updateColumns;
+                DB::table($this->tableName)->upsert($upserts, ['source_id'], array_merge($upsertColumns, ['seed_hash']));
             }
         }
     }
