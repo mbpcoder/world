@@ -23,6 +23,7 @@ class LocationFactory
         $location->timezone = $entity->timezone ?? null;
         $location->isCapital = $entity->is_capital === 1;
         $location->isProvinceCapital = $entity->is_province_capital === 1;
+        $location->population = isset($entity->population) ? (int) $entity->population : null;
         $point = new Point();
         if ($entity->center !== null) {
             str_contains(strtolower($entity->center), 'point') ? $point->parse($entity->center) : $point->parseBinary($entity->center);

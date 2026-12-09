@@ -3,6 +3,7 @@
 namespace TheCoder\World\Seeders;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use TheCoder\World\Facades\World;
 use TheCoder\World\Spatial\Point;
 use Illuminate\Database\Seeder;
@@ -10,6 +11,11 @@ use Illuminate\Database\Seeder;
 class WorldLocationTableSeeder extends Seeder
 {
     private string $tableName;
+
+    // Max distance (km) between a dr5hn city and a same-named GeoNames city
+    // for them to count as the same place. dr5hn coordinates are sometimes
+    // tens of km off (e.g. Dhaka, Ankara), so this can't be too tight.
+    private const POPULATION_MATCH_MAX_KM = 50;
 
     // Maps dr5hn region/subregion to our continent ISO codes and names.
     private const CONTINENT_MAP = [
@@ -28,10 +34,11 @@ class WorldLocationTableSeeder extends Seeder
 
         $data = $this->loadData();
         [$stateMetadata, $regionStateIds] = $this->loadStatesMetadata();
+        $cityPopulations = $this->loadCityPopulations();
 
         $continentIdMap = $this->seedContinents($data);
         $countryIdMap   = $this->seedCountries($data, $continentIdMap);
-        $this->seedProvincesAndCities($data, $continentIdMap, $countryIdMap, $stateMetadata, $regionStateIds);
+        $this->seedProvincesAndCities($data, $continentIdMap, $countryIdMap, $stateMetadata, $regionStateIds, $cityPopulations);
 
         World::clearCache();
     }
@@ -63,6 +70,7 @@ class WorldLocationTableSeeder extends Seeder
                 'native_name'  => $info['name'],
                 'timezone'     => null,
                 'is_capital'   => false,
+                'population'   => null,
                 'center'       => null,
                 'area'         => null,
                 'priority'     => 0,
@@ -102,6 +110,7 @@ class WorldLocationTableSeeder extends Seeder
                 'native_name'  => $country->native ?? $country->name,
                 'timezone'     => $timezone,
                 'is_capital'   => false,
+                'population'   => !empty($country->population) ? (int) $country->population : null,
                 'center'       => $this->makePoint($country->latitude ?? null, $country->longitude ?? null),
                 'area'         => null,
                 'priority'     => 0,
@@ -111,7 +120,7 @@ class WorldLocationTableSeeder extends Seeder
         DB::table($this->tableName)->upsert(
             $records,
             ['source_id'],
-            ['continent_id', 'iso_code', 'english_name', 'native_name', 'timezone', 'center']
+            ['continent_id', 'iso_code', 'english_name', 'native_name', 'timezone', 'population', 'center']
         );
 
         return DB::table($this->tableName)
@@ -165,7 +174,7 @@ class WorldLocationTableSeeder extends Seeder
         return [$metadata, $regionStateIds];
     }
 
-    private function seedProvincesAndCities(array $data, array $continentIdMap, array $countryIdMap, array $stateMetadata, array $regionStateIds): void
+    private function seedProvincesAndCities(array $data, array $continentIdMap, array $countryIdMap, array $stateMetadata, array $regionStateIds, array $cityPopulations): void
     {
         foreach ($data as $country) {
             if (empty($country->states)) {
@@ -203,6 +212,7 @@ class WorldLocationTableSeeder extends Seeder
                         'native_name'  => $state->name,
                         'timezone'     => $timezone,
                         'is_capital'   => false,
+                        'population'   => null,
                         'center'       => $this->makePoint($state->latitude ?? null, $state->longitude ?? null),
                         'area'         => null,
                         'priority'     => 0,
@@ -241,6 +251,7 @@ class WorldLocationTableSeeder extends Seeder
                     'native_name'  => $state->name,
                     'timezone'     => $timezone,
                     'is_capital'   => false,
+                    'population'   => null,
                     'center'       => $this->makePoint($state->latitude ?? null, $state->longitude ?? null),
                     'area'         => null,
                     'priority'     => 0,
@@ -286,6 +297,7 @@ class WorldLocationTableSeeder extends Seeder
                         'native_name'  => $city->name,
                         'timezone'     => $timezone,
                         'is_capital'   => ($capital !== null && $city->name === $capital),
+                        'population'   => $this->findCityPopulation($cityPopulations, $country->iso2, $city),
                         'center'       => $this->makePoint($city->latitude ?? null, $city->longitude ?? null),
                         'area'         => null,
                         'priority'     => 0,
@@ -295,7 +307,7 @@ class WorldLocationTableSeeder extends Seeder
                         DB::table($this->tableName)->upsert(
                             $cityRecords,
                             ['source_id'],
-                            ['continent_id', 'country_id', 'region_id', 'province_id', 'english_name', 'native_name', 'timezone', 'center', 'is_capital']
+                            ['continent_id', 'country_id', 'region_id', 'province_id', 'english_name', 'native_name', 'timezone', 'center', 'is_capital', 'population']
                         );
                         $cityRecords = [];
                     }
@@ -306,10 +318,130 @@ class WorldLocationTableSeeder extends Seeder
                 DB::table($this->tableName)->upsert(
                     $cityRecords,
                     ['source_id'],
-                    ['continent_id', 'country_id', 'region_id', 'province_id', 'english_name', 'native_name', 'timezone', 'center', 'is_capital']
+                    ['continent_id', 'country_id', 'region_id', 'province_id', 'english_name', 'native_name', 'timezone', 'center', 'is_capital', 'population']
                 );
             }
         }
+    }
+
+    /**
+     * Load GeoNames cities (cities15000 by default) as a population lookup.
+     *
+     * @return array{cities: array<int, array{0: float, 1: float, 2: int}>, index: array<string, array<string, int[]>>}
+     *         cities: geonameid => [lat, lng, population]; index: countryIso2 => normalized name => geonameids
+     */
+    protected function loadCityPopulations(): array
+    {
+        $url = config('world.cities_population_data_url');
+        if (!$url) {
+            throw new \RuntimeException('world.cities_population_data_url is not configured.');
+        }
+
+        $name      = pathinfo(parse_url($url, PHP_URL_PATH), PATHINFO_FILENAME);
+        $localPath = __DIR__ . '/' . $name . '.txt';
+
+        if (!file_exists($localPath)) {
+            $this->downloadAndExtractZip($url, $name . '.txt', $localPath);
+        }
+
+        $cities = [];
+        $index  = [];
+
+        $handle = fopen($localPath, 'r');
+        if ($handle === false) {
+            throw new \RuntimeException("Failed to open: {$localPath}");
+        }
+
+        // GeoNames columns: 0 geonameid, 1 name, 2 asciiname, 3 alternatenames,
+        // 4 latitude, 5 longitude, 8 country code, 14 population.
+        while (($line = fgets($handle)) !== false) {
+            $cols = explode("\t", rtrim($line, "\r\n"));
+            if (count($cols) < 15 || (int) $cols[14] <= 0) {
+                continue;
+            }
+
+            $id          = (int) $cols[0];
+            $cities[$id] = [(float) $cols[4], (float) $cols[5], (int) $cols[14]];
+
+            $names = array_merge([$cols[1], $cols[2]], $cols[3] === '' ? [] : explode(',', $cols[3]));
+            foreach (array_unique(array_map([$this, 'normalizeName'], $names)) as $normalized) {
+                if ($normalized !== '') {
+                    $index[$cols[8]][$normalized][] = $id;
+                }
+            }
+        }
+        fclose($handle);
+
+        return ['cities' => $cities, 'index' => $index];
+    }
+
+    private function downloadAndExtractZip(string $url, string $entryName, string $targetPath): void
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            throw new \RuntimeException('The PHP zip extension is required to extract: ' . $url);
+        }
+
+        $zipPath = $targetPath . '.zip';
+        if (!copy($url, $zipPath)) {
+            throw new \RuntimeException("Failed to download city population data from: {$url}");
+        }
+
+        try {
+            $zip = new \ZipArchive();
+            if ($zip->open($zipPath) !== true) {
+                throw new \RuntimeException("Failed to open zip archive: {$zipPath}");
+            }
+            $contents = $zip->getFromName($entryName);
+            $zip->close();
+
+            if ($contents === false || file_put_contents($targetPath, $contents) === false) {
+                throw new \RuntimeException("Failed to extract {$entryName} from: {$url}");
+            }
+        } finally {
+            @unlink($zipPath);
+        }
+    }
+
+    /**
+     * Match a dr5hn city to the nearest same-named GeoNames city in the same
+     * country and return its population, or null when there's no match.
+     */
+    private function findCityPopulation(array $cityPopulations, ?string $countryIso2, object $city): ?int
+    {
+        $candidates = $cityPopulations['index'][$countryIso2][$this->normalizeName($city->name)] ?? null;
+        if ($candidates === null || !is_numeric($city->latitude ?? null) || !is_numeric($city->longitude ?? null)) {
+            return null;
+        }
+
+        $lat = (float) $city->latitude;
+        $lng = (float) $city->longitude;
+
+        $bestDistance   = null;
+        $bestPopulation = null;
+        foreach ($candidates as $id) {
+            [$cLat, $cLng, $population] = $cityPopulations['cities'][$id];
+            $distance = $this->distanceKm($lat, $lng, $cLat, $cLng);
+            if ($distance <= self::POPULATION_MATCH_MAX_KM && ($bestDistance === null || $distance < $bestDistance)) {
+                $bestDistance   = $distance;
+                $bestPopulation = $population;
+            }
+        }
+
+        return $bestPopulation;
+    }
+
+    private function normalizeName(string $name): string
+    {
+        return strtolower(trim(Str::ascii($name)));
+    }
+
+    // Equirectangular approximation: accurate enough at these short distances.
+    private function distanceKm(float $lat1, float $lng1, float $lat2, float $lng2): float
+    {
+        $x = deg2rad($lng2 - $lng1) * cos(deg2rad(($lat1 + $lat2) / 2));
+        $y = deg2rad($lat2 - $lat1);
+
+        return sqrt($x * $x + $y * $y) * 6371;
     }
 
     private function makePoint($latitude, $longitude)
