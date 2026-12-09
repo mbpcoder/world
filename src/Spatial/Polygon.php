@@ -29,6 +29,18 @@ class Polygon
     }
 
     /**
+     * Rebuild from a decoded JSON object, e.g. json_decode(json_encode($polygon)).
+     */
+    public function parseStdObject(object $stdObj): static
+    {
+        $this->points = [];
+        foreach ($stdObj->points ?? [] as $point) {
+            $this->addPoint((new Point())->parseStdObject($point));
+        }
+        return $this;
+    }
+
+    /**
      * @param Point $point
      */
     public function addPoint(Point $point): void

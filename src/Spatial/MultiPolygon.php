@@ -25,6 +25,18 @@ class MultiPolygon
     }
 
     /**
+     * Rebuild from a decoded JSON object, e.g. json_decode(json_encode($multiPolygon)).
+     */
+    public function parseStdObject(object $stdObj): static
+    {
+        $this->polygons = [];
+        foreach ($stdObj->polygons ?? [] as $polygon) {
+            $this->addPolygon((new Polygon())->parseStdObject($polygon));
+        }
+        return $this;
+    }
+
+    /**
      * Parse MySQL's internal geometry format: a 4-byte SRID followed by WKB.
      * Coordinates are read in stored order (the package stores "lat lng").
      */

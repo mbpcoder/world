@@ -6,8 +6,8 @@ use Illuminate\Support\Facades\DB;
 
 class Point
 {
-    public float $latitude;
-    public float $longitude;
+    public ?float $latitude = null;
+    public ?float $longitude = null;
 
     /**
      * Point constructor.
@@ -16,8 +16,8 @@ class Point
      */
     public function __construct($latitude = null, $longitude = null)
     {
-        $this->latitude = (float)$latitude;
-        $this->longitude = (float)$longitude;
+        $this->latitude = $latitude === null ? null : (float)$latitude;
+        $this->longitude = $longitude === null ? null : (float)$longitude;
     }
 
     public function parse($point)
@@ -32,10 +32,18 @@ class Point
     public function parseBinary($point)
     {
         $coordinates = unpack('x/x/x/x/corder/Ltype/dlat/dlon', (string)$point);
-        $latitude = isset($coordinates['lat']) ? $coordinates['lat'] : null;
-        $longitude = isset($coordinates['lon']) ? $coordinates['lon'] : null;
-        $this->latitude = (float)$latitude;
-        $this->longitude = (float)$longitude;
+        $this->latitude = isset($coordinates['lat']) ? (float)$coordinates['lat'] : null;
+        $this->longitude = isset($coordinates['lon']) ? (float)$coordinates['lon'] : null;
+        return $this;
+    }
+
+    /**
+     * Rebuild from a decoded JSON object, e.g. json_decode(json_encode($point)).
+     */
+    public function parseStdObject(object $stdObj): static
+    {
+        $this->latitude = isset($stdObj->latitude) ? (float)$stdObj->latitude : null;
+        $this->longitude = isset($stdObj->longitude) ? (float)$stdObj->longitude : null;
         return $this;
     }
 
@@ -52,9 +60,10 @@ class Point
         return json_encode($this->toArray());
     }
 
+    // null means "no coordinate"; 0 is a real one (equator / prime meridian).
     public function isEmpty()
     {
-        return (empty($this->latitude) || empty($this->longitude));
+        return $this->latitude === null || $this->longitude === null;
     }
 
     public function getSqlFromText()
@@ -85,12 +94,12 @@ class Point
         return $this->toArray();
     }
 
-    public function getLatitude(): float
+    public function getLatitude(): ?float
     {
         return $this->latitude;
     }
 
-    public function getLongitude(): float
+    public function getLongitude(): ?float
     {
         return $this->longitude;
     }
