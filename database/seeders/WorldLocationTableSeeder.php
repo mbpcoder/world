@@ -15,7 +15,7 @@ class WorldLocationTableSeeder extends Seeder
     // Max distance (km) between a dr5hn city and a same-named GeoNames city
     // for them to count as the same place. dr5hn coordinates are sometimes
     // tens of km off (e.g. Dhaka, Ankara), so this can't be too tight.
-    private const POPULATION_MATCH_MAX_KM = 50;
+    private const GEONAMES_MATCH_MAX_KM = 50;
 
     // Maps dr5hn region/subregion to our continent ISO codes and names.
     private const CONTINENT_MAP = [
@@ -34,11 +34,11 @@ class WorldLocationTableSeeder extends Seeder
 
         $data = $this->loadData();
         [$stateMetadata, $regionStateIds] = $this->loadStatesMetadata();
-        $cityPopulations = $this->loadCityPopulations();
+        $geoNames = $this->loadGeoNamesCities();
 
         $continentIdMap = $this->seedContinents($data);
         $countryIdMap   = $this->seedCountries($data, $continentIdMap);
-        $this->seedProvincesAndCities($data, $continentIdMap, $countryIdMap, $stateMetadata, $regionStateIds, $cityPopulations);
+        $this->seedProvincesAndCities($data, $continentIdMap, $countryIdMap, $stateMetadata, $regionStateIds, $geoNames);
 
         World::clearCache();
     }
@@ -174,7 +174,7 @@ class WorldLocationTableSeeder extends Seeder
         return [$metadata, $regionStateIds];
     }
 
-    private function seedProvincesAndCities(array $data, array $continentIdMap, array $countryIdMap, array $stateMetadata, array $regionStateIds, array $cityPopulations): void
+    private function seedProvincesAndCities(array $data, array $continentIdMap, array $countryIdMap, array $stateMetadata, array $regionStateIds, array $geoNames): void
     {
         foreach ($data as $country) {
             if (empty($country->states)) {
@@ -184,7 +184,6 @@ class WorldLocationTableSeeder extends Seeder
             $continentId = $continentIdMap[$this->continentSourceId($country)] ?? null;
             $countryId   = $countryIdMap['country:' . $country->iso2] ?? null;
             $timezone    = $country->timezones[0]->zoneName ?? null;
-            $capital     = $country->capital ?? null;
 
             $regionStates = [];
             $provinceStates = [];
@@ -274,6 +273,14 @@ class WorldLocationTableSeeder extends Seeder
             // handful of countries (e.g. Belgium, Greece, Morocco, Spain)
             // also attach cities directly to a region-level state, even
             // though that same state has province children. Cover both.
+            $geoNamesMatches = [];
+            foreach ($country->states as $state) {
+                foreach ($state->cities as $city) {
+                    $geoNamesMatches[$city->id] = $this->findGeoNamesMatch($geoNames, $country->iso2, $city);
+                }
+            }
+            $capitalCityIds = $this->resolveCapitalCityIds($country, $geoNames, $geoNamesMatches);
+
             $cityRecords = [];
             foreach ($country->states as $state) {
                 if (isset($regionStateIds[$state->id])) {
@@ -296,8 +303,8 @@ class WorldLocationTableSeeder extends Seeder
                         'english_name' => $city->name,
                         'native_name'  => $city->name,
                         'timezone'     => $timezone,
-                        'is_capital'   => ($capital !== null && $city->name === $capital),
-                        'population'   => $this->findCityPopulation($cityPopulations, $country->iso2, $city),
+                        'is_capital'   => isset($capitalCityIds[$city->id]),
+                        'population'   => $geoNamesMatches[$city->id]['population'] ?? null,
                         'center'       => $this->makePoint($city->latitude ?? null, $city->longitude ?? null),
                         'area'         => null,
                         'priority'     => 0,
@@ -325,12 +332,14 @@ class WorldLocationTableSeeder extends Seeder
     }
 
     /**
-     * Load GeoNames cities (cities15000 by default) as a population lookup.
+     * Load GeoNames cities (cities15000 by default) as a lookup for city
+     * population and national capitals.
      *
-     * @return array{cities: array<int, array{0: float, 1: float, 2: int}>, index: array<string, array<string, int[]>>}
-     *         cities: geonameid => [lat, lng, population]; index: countryIso2 => normalized name => geonameids
+     * @return array{cities: array<int, array{0: float, 1: float, 2: int}>, index: array<string, array<string, int[]>>, capitals: array<string, array<int, true>>}
+     *         cities: geonameid => [lat, lng, population]; index: countryIso2 => normalized name => geonameids;
+     *         capitals: countryIso2 => geonameid => true (feature code PPLC)
      */
-    protected function loadCityPopulations(): array
+    protected function loadGeoNamesCities(): array
     {
         $url = config('world.cities_population_data_url');
         if (!$url) {
@@ -344,8 +353,9 @@ class WorldLocationTableSeeder extends Seeder
             $this->downloadAndExtractZip($url, $name . '.txt', $localPath);
         }
 
-        $cities = [];
-        $index  = [];
+        $cities   = [];
+        $index    = [];
+        $capitals = [];
 
         $handle = fopen($localPath, 'r');
         if ($handle === false) {
@@ -353,7 +363,7 @@ class WorldLocationTableSeeder extends Seeder
         }
 
         // GeoNames columns: 0 geonameid, 1 name, 2 asciiname, 3 alternatenames,
-        // 4 latitude, 5 longitude, 8 country code, 14 population.
+        // 4 latitude, 5 longitude, 7 feature code, 8 country code, 14 population.
         while (($line = fgets($handle)) !== false) {
             $cols = explode("\t", rtrim($line, "\r\n"));
             if (count($cols) < 15 || (int) $cols[14] <= 0) {
@@ -362,6 +372,10 @@ class WorldLocationTableSeeder extends Seeder
 
             $id          = (int) $cols[0];
             $cities[$id] = [(float) $cols[4], (float) $cols[5], (int) $cols[14]];
+
+            if ($cols[7] === 'PPLC') {
+                $capitals[$cols[8]][$id] = true;
+            }
 
             $names = array_merge([$cols[1], $cols[2]], $cols[3] === '' ? [] : explode(',', $cols[3]));
             foreach (array_unique(array_map([$this, 'normalizeName'], $names)) as $normalized) {
@@ -372,7 +386,7 @@ class WorldLocationTableSeeder extends Seeder
         }
         fclose($handle);
 
-        return ['cities' => $cities, 'index' => $index];
+        return ['cities' => $cities, 'index' => $index, 'capitals' => $capitals];
     }
 
     private function downloadAndExtractZip(string $url, string $entryName, string $targetPath): void
@@ -403,12 +417,55 @@ class WorldLocationTableSeeder extends Seeder
     }
 
     /**
-     * Match a dr5hn city to the nearest same-named GeoNames city in the same
-     * country and return its population, or null when there's no match.
+     * Mark one city per country as the national capital: the city matched to
+     * GeoNames' capital (PPLC), nearest one if several dr5hn cities match it.
+     * When that finds nothing (the country has no PPLC in GeoNames, or no
+     * city matched it) fall back to dr5hn's capital name.
+     *
+     * @return array<int, true> dr5hn city id => true
      */
-    private function findCityPopulation(array $cityPopulations, ?string $countryIso2, object $city): ?int
+    private function resolveCapitalCityIds(object $country, array $geoNames, array $geoNamesMatches): array
     {
-        $candidates = $cityPopulations['index'][$countryIso2][$this->normalizeName($city->name)] ?? null;
+        $geoNamesCapitals = $geoNames['capitals'][$country->iso2] ?? [];
+
+        $bestCityId   = null;
+        $bestDistance = null;
+        foreach ($geoNamesMatches as $cityId => $match) {
+            if ($match !== null && isset($geoNamesCapitals[$match['id']])
+                && ($bestDistance === null || $match['distance'] < $bestDistance)) {
+                $bestCityId   = $cityId;
+                $bestDistance = $match['distance'];
+            }
+        }
+
+        if ($bestCityId !== null) {
+            return [$bestCityId => true];
+        }
+
+        $capital = $country->capital ?? null;
+        $ids     = [];
+        if ($capital !== null && $capital !== '') {
+            foreach ($country->states as $state) {
+                foreach ($state->cities as $city) {
+                    if ($city->name === $capital) {
+                        $ids[$city->id] = true;
+                    }
+                }
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Match a dr5hn city to the nearest same-named GeoNames city in the same
+     * country within GEONAMES_MATCH_MAX_KM.
+     *
+     * @return array{id: int, distance: float, population: int}|null
+     */
+    private function findGeoNamesMatch(array $geoNames, ?string $countryIso2, object $city): ?array
+    {
+        $candidates = $geoNames['index'][$countryIso2][$this->normalizeName($city->name)] ?? null;
         if ($candidates === null || !is_numeric($city->latitude ?? null) || !is_numeric($city->longitude ?? null)) {
             return null;
         }
@@ -416,18 +473,16 @@ class WorldLocationTableSeeder extends Seeder
         $lat = (float) $city->latitude;
         $lng = (float) $city->longitude;
 
-        $bestDistance   = null;
-        $bestPopulation = null;
+        $best = null;
         foreach ($candidates as $id) {
-            [$cLat, $cLng, $population] = $cityPopulations['cities'][$id];
+            [$cLat, $cLng, $population] = $geoNames['cities'][$id];
             $distance = $this->distanceKm($lat, $lng, $cLat, $cLng);
-            if ($distance <= self::POPULATION_MATCH_MAX_KM && ($bestDistance === null || $distance < $bestDistance)) {
-                $bestDistance   = $distance;
-                $bestPopulation = $population;
+            if ($distance <= self::GEONAMES_MATCH_MAX_KM && ($best === null || $distance < $best['distance'])) {
+                $best = ['id' => $id, 'distance' => $distance, 'population' => $population];
             }
         }
 
-        return $bestPopulation;
+        return $best;
     }
 
     private function normalizeName(string $name): string
