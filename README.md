@@ -138,6 +138,36 @@ $tehranCapital = World::provinces('Tehran')->capital();
 
 Province capitals are cities with `is_province_capital = true`. The seeded data source has no province capital information, so this column is empty until you populate it.
 
+### Sorting & Pagination
+
+Each `orderBy...()` method has a `...Desc()` shortcut. Chained calls add secondary sorts in call order. Rows with no value (e.g. unknown population) always come last.
+
+```php
+use TheCoder\World\OrderColumn;
+use TheCoder\World\OrderDirection;
+
+// Biggest cities of Iran first, then alphabetically
+$cities = World::countries('Iran')->cities()
+    ->orderByPopulationDesc()
+    ->orderByEnglishName()
+    ->get();
+
+// Same, with the enum-based orderBy (handy for dynamic sorting)
+$cities = World::countries('Iran')->cities()
+    ->orderBy(OrderColumn::POPULATION, OrderDirection::DESC)
+    ->orderBy(OrderColumn::ENGLISH_NAME)
+    ->get();
+
+// From request input
+$column = OrderColumn::tryFrom($request->sort) ?? OrderColumn::ENGLISH_NAME;
+$direction = OrderDirection::tryFrom($request->direction) ?? OrderDirection::ASC;
+
+// Page 3, 20 per page
+$cities = World::cities()->orderBy($column, $direction)->skip(40)->take(20)->get();
+```
+
+Available shortcuts: `orderByPopulation()`, `orderByPriority()`, `orderByEnglishName()`, `orderByNativeName()`, each with a `Desc` variant.
+
 ---
 
 ## ⚡Caching for Maximum Performance
@@ -229,6 +259,7 @@ This package provides a **locations table** designed to store structured geograp
 | `timezone`  | String | Time zone (e.g., "Asia/Tehran") |
 | `is_capital` | Boolean | Marks country capital city (default: false) |
 | `is_province_capital` | Boolean | Marks province capital cities (default: false) |
+| `population` | Big integer | Population (nullable): countries from dr5hn, cities from GeoNames `cities15000` |
 | `priority`  | Integer | Sort priority (default: 0) |
 | `center`    | POINT | Geographic coordinates |
 | `area`      | MULTIPOLYGON | Spatial data for regions |

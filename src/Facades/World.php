@@ -5,6 +5,8 @@ namespace TheCoder\World\Facades;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Facade;
 use TheCoder\World\Location;
+use TheCoder\World\OrderColumn;
+use TheCoder\World\OrderDirection;
 use TheCoder\World\Repositories\CityRepository;
 use TheCoder\World\Repositories\ContinentRepository;
 use TheCoder\World\Repositories\CountryRepository;
@@ -31,6 +33,17 @@ use TheCoder\World\Repositories\RegionRepository;
  * @method static self byEnglishNames(array $englishNames)
  * @method static self byNativeName(string $nativeName)
  * @method static self byNativeNames(array $nativeNames)
+ * @method static self orderBy(OrderColumn $column, OrderDirection $direction = OrderDirection::ASC)
+ * @method static self orderByPopulation(OrderDirection $direction = OrderDirection::ASC)
+ * @method static self orderByPopulationDesc()
+ * @method static self orderByPriority(OrderDirection $direction = OrderDirection::ASC)
+ * @method static self orderByPriorityDesc()
+ * @method static self orderByEnglishName(OrderDirection $direction = OrderDirection::ASC)
+ * @method static self orderByEnglishNameDesc()
+ * @method static self orderByNativeName(OrderDirection $direction = OrderDirection::ASC)
+ * @method static self orderByNativeNameDesc()
+ * @method static self take(int $count)
+ * @method static self skip(int $count)
  *
  * @see \TheCoder\World\World
  */

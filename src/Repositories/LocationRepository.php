@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use TheCoder\World\Location;
 use TheCoder\World\LocationFactory;
+use TheCoder\World\OrderColumn;
+use TheCoder\World\OrderDirection;
 
 trait LocationRepository
 {
@@ -108,18 +110,26 @@ trait LocationRepository
         return $location;
     }
 
+    /**
+     * Total number of matching rows: ignores orderBy(), take() and skip(),
+     * so it can be used as the total for pagination.
+     */
     public function count(): int
     {
+        $query = $this->query
+            ->cloneWithout(['orders', 'limit', 'offset'])
+            ->cloneWithoutBindings(['order']);
+
         $cacheKey = null;
         if (config('world.cache.enabled')) {
-            $cacheKey = $this->makeCacheKey($this->query, __FUNCTION__);
+            $cacheKey = $this->makeCacheKey($query, __FUNCTION__);
             $result = $this->cacheGet($cacheKey);
             if ($result !== null) {
                 return $result;
             }
         }
 
-        $count = $this->query->count();
+        $count = $query->count();
 
         $this->cachePut($cacheKey, $count);
 
@@ -189,6 +199,79 @@ trait LocationRepository
     public function byNativeNames(array $nativeNames): self
     {
         $this->query->whereIn("native_name", $nativeNames);
+        return $this;
+    }
+
+    /**
+     * Sort by a column. Chained calls add secondary sorts in call order.
+     * Rows with no value (e.g. unknown population) always come last.
+     */
+    public function orderBy(OrderColumn $column, OrderDirection $direction = OrderDirection::ASC): self
+    {
+        $wrapped = $this->query->getGrammar()->wrap($column->value);
+
+        $this->query
+            ->orderByRaw("{$wrapped} is null")
+            ->orderBy($column->value, $direction->value);
+
+        return $this;
+    }
+
+    public function orderByPopulation(OrderDirection $direction = OrderDirection::ASC): self
+    {
+        return $this->orderBy(OrderColumn::POPULATION, $direction);
+    }
+
+    public function orderByPopulationDesc(): self
+    {
+        return $this->orderBy(OrderColumn::POPULATION, OrderDirection::DESC);
+    }
+
+    public function orderByPriority(OrderDirection $direction = OrderDirection::ASC): self
+    {
+        return $this->orderBy(OrderColumn::PRIORITY, $direction);
+    }
+
+    public function orderByPriorityDesc(): self
+    {
+        return $this->orderBy(OrderColumn::PRIORITY, OrderDirection::DESC);
+    }
+
+    public function orderByEnglishName(OrderDirection $direction = OrderDirection::ASC): self
+    {
+        return $this->orderBy(OrderColumn::ENGLISH_NAME, $direction);
+    }
+
+    public function orderByEnglishNameDesc(): self
+    {
+        return $this->orderBy(OrderColumn::ENGLISH_NAME, OrderDirection::DESC);
+    }
+
+    public function orderByNativeName(OrderDirection $direction = OrderDirection::ASC): self
+    {
+        return $this->orderBy(OrderColumn::NATIVE_NAME, $direction);
+    }
+
+    public function orderByNativeNameDesc(): self
+    {
+        return $this->orderBy(OrderColumn::NATIVE_NAME, OrderDirection::DESC);
+    }
+
+    public function take(int $count): self
+    {
+        if ($count < 0) {
+            throw new \InvalidArgumentException('take() expects a non-negative count.');
+        }
+        $this->query->limit($count);
+        return $this;
+    }
+
+    public function skip(int $count): self
+    {
+        if ($count < 0) {
+            throw new \InvalidArgumentException('skip() expects a non-negative count.');
+        }
+        $this->query->offset($count);
         return $this;
     }
 }
