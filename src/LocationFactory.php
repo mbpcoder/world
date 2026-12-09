@@ -3,6 +3,7 @@
 namespace TheCoder\World;
 
 use Illuminate\Support\Collection;
+use TheCoder\World\Spatial\MultiPolygon;
 use TheCoder\World\Spatial\Point;
 
 class LocationFactory
@@ -23,12 +24,19 @@ class LocationFactory
         $location->timezone = $entity->timezone ?? null;
         $location->isCapital = $entity->is_capital === 1;
         $location->isProvinceCapital = $entity->is_province_capital === 1;
+        $location->population = isset($entity->population) ? (int) $entity->population : null;
         $point = new Point();
         if ($entity->center !== null) {
             str_contains(strtolower($entity->center), 'point') ? $point->parse($entity->center) : $point->parseBinary($entity->center);
         }
         $location->center = $point;
-        $location->area = $entity->area ?? null;
+        $location->area = null;
+        if (($entity->area ?? null) !== null) {
+            // WKT text on SQLite/PostgreSQL, binary on MySQL/MariaDB.
+            $location->area = stripos($entity->area, 'multipolygon') === 0
+                ? (new MultiPolygon())->parse($entity->area)
+                : (new MultiPolygon())->parseBinary($entity->area);
+        }
         $location->priority = $entity->priority ?? null;
         return $location;
     }

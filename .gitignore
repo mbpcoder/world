@@ -4,3 +4,9 @@
 /database/seeders/countries+states+cities.json
 /database/seeders/locations.json
 /database/seeders/states.json
+/database/seeders/cities*.txt
+/database/seeders/cities*.zip
+/database/seeders/allCountries.zip
+/database/seeders/countryInfo.txt
+/database/seeders/*.part
+/database/seeders/shapes_simplified_low.json.zip

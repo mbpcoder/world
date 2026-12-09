@@ -102,4 +102,59 @@ class SpatialTest extends TestCase
 
         $this->assertSame('MULTIPOLYGON(((0 0,0 1,1 1,0 0)),((2 2,2 3,3 3,2 2)))', $multiPolygon->toWKT());
     }
+
+    public function test_zero_coordinates_are_not_empty()
+    {
+        // Equator / prime meridian are real coordinates.
+        $this->assertFalse((new Point(0, 34.6))->isEmpty());
+        $this->assertFalse((new Point(52.38, 0))->isEmpty());
+        $this->assertFalse((new Point(0, 0))->isEmpty());
+        $this->assertSame('POINT(0 34.6)', (new Point(0, 34.6))->toWKT());
+    }
+
+    public function test_point_without_coordinates_is_empty()
+    {
+        $this->assertTrue((new Point())->isEmpty());
+        $this->assertTrue((new Point(1, null))->isEmpty());
+        $this->assertNull((new Point())->getLatitude());
+    }
+
+    public function test_point_parse_std_object_round_trips()
+    {
+        $point = (new Point())->parseStdObject(json_decode(json_encode(new Point(35.5, 0))));
+
+        $this->assertSame(35.5, $point->getLatitude());
+        $this->assertSame(0.0, $point->getLongitude());
+        $this->assertTrue((new Point())->parseStdObject((object)[])->isEmpty());
+    }
+
+    public function test_polygon_parse_std_object_round_trips()
+    {
+        $polygon = new Polygon([new Point(1, 2), new Point(3, 4), new Point(5, 6)]);
+
+        $copy = (new Polygon())->parseStdObject(json_decode(json_encode($polygon)));
+
+        $this->assertSame($polygon->toWKT(), $copy->toWKT());
+    }
+
+    public function test_multi_polygon_parse_std_object_round_trips()
+    {
+        $multiPolygon = new MultiPolygon([
+            new Polygon([new Point(1, 2), new Point(3, 4), new Point(5, 6)]),
+            new Polygon([new Point(7, 8), new Point(9, 10), new Point(11, 12)]),
+        ]);
+
+        $copy = (new MultiPolygon())->parseStdObject(json_decode(json_encode($multiPolygon)));
+
+        $this->assertSame($multiPolygon->toWKT(), $copy->toWKT());
+    }
+
+    public function test_parse_std_object_replaces_existing_points()
+    {
+        $polygon = new Polygon([new Point(1, 2)]);
+        $polygon->parseStdObject((object)['points' => [(object)['latitude' => 3, 'longitude' => 4]]]);
+
+        $this->assertCount(1, $polygon->getPoints());
+        $this->assertSame(3.0, $polygon->getPoints()[0]->getLatitude());
+    }
 }

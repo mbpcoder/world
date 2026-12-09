@@ -54,13 +54,62 @@ php artisan world:seed
 
 This will populate the database with continents, countries, provinces, and cities.
 
-The data is downloaded once from [`dr5hn/countries-states-cities-database`](https://github.com/dr5hn/countries-states-cities-database) and cached locally in `database/seeders/countries+states+cities.json`. Re-running `world:seed` upserts records by a stable `source_id`, so existing rows keep their `id` — safe to run again after the upstream data changes.
+The data is downloaded once from [`dr5hn/countries-states-cities-database`](https://github.com/dr5hn/countries-states-cities-database) and cached locally in the package's `database/seeders/` folder. Re-running `world:seed` upserts records by a stable `source_id`, so existing rows keep their `id` — safe to run again after the upstream data changes.
 
-To pull the latest upstream data instead of reusing the local cache:
+To pull the latest upstream data instead of reusing the local cache (with `--extra`, this also re-downloads the ~400 MB GeoNames file):
 
 ```sh
 php artisan world:seed --fresh-data
 ```
+
+#### Backup before re-seeding
+
+When the table already has data, `world:seed` shows a red warning and asks whether to copy the table to a backup table first (e.g. `locations_backup_20261210_153000`). The copy is plain SQL (`CREATE TABLE ... AS SELECT`), so it works on MySQL, PostgreSQL and SQLite. It holds the data only, without indexes. Drop it yourself when you no longer need it.
+
+```sh
+php artisan world:seed --backup      # make the backup without asking
+php artisan world:seed --no-backup   # skip it without asking
+```
+
+In non-interactive runs (e.g. `--no-interaction`) no backup is made unless you pass `--backup`. If the backup fails, nothing is seeded.
+
+#### Your edits and deletions survive re-seeding
+
+Each seeded row stores `seed_hash`, a hash of the values the seeder wrote. On the next `world:seed`:
+
+- **Unedited rows** are updated with the latest source data.
+- **Edited rows** (values no longer match `seed_hash`) keep your values; only their empty (`null`) columns are filled. This also catches edits made with raw SQL.
+- **Deleted rows** (see below) are skipped and stay deleted.
+- **Rows you added yourself** (no `source_id`) are never touched.
+
+`priority`, `is_province_capital` and `area` aren't part of the hash, so changing them doesn't mark a row as edited.
+
+To replace your edited values with the source data (deleted rows stay deleted):
+
+```sh
+php artisan world:seed --overwrite
+```
+
+#### Population
+
+By default, `world:seed` also downloads GeoNames [`cities15000.zip`](https://download.geonames.org/export/dump/) (~3.4 MB) and fills `population` for cities with 15,000+ inhabitants. Countries get their population from the dr5hn data. Provinces and regions stay empty.
+
+#### Extra detailed data
+
+```sh
+php artisan world:seed --extra
+```
+
+⚠️ This downloads GeoNames `allCountries.zip` (**~400 MB**) and asks for confirmation first (it doesn't ask when run with `--no-interaction`). It then:
+
+- fills `population` for many more cities. Not all of them: small villages often have no population in GeoNames.
+- fills `population` for provinces and regions.
+- takes country population from GeoNames (falls back to dr5hn).
+- fills `area` for countries from GeoNames' simplified outlines (`shapes_simplified_low.json.zip`, ~1.3 MB; coordinates rounded to 3 decimals, holes such as enclaves are not kept). GeoNames has no province or city outlines.
+
+`area` is fill-only: `--extra` only sets it where it's empty, so your own areas (and ones from an earlier run) are kept. A normal re-seed doesn't touch `area` at all. Use `--extra --overwrite` to replace existing areas with the GeoNames outlines.
+
+You can also enable it permanently with `'extra' => true` in `config/world.php`. Downloads are cached in the package's `database/seeders/` folder.
 
 ---
 
@@ -137,6 +186,49 @@ $tehranCapital = World::provinces('Tehran')->capital();
 ```
 
 Province capitals are cities with `is_province_capital = true`. The seeded data source has no province capital information, so this column is empty until you populate it.
+
+### Delete & Restore
+
+Deleting is a soft delete: the row gets a `deleted_at` date, disappears from every query, and isn't brought back by `world:seed`.
+
+```php
+World::delete($locationId);          // int, Location, or an array of them
+World::delete([$city1, $city2->id]);
+
+World::restore($locationId);         // back in queries, updated again by the next seed
+```
+
+Both return the number of affected rows. Deleting a province or country doesn't delete its cities.
+
+### Sorting & Pagination
+
+Each `orderBy...()` method has a `...Desc()` shortcut. Chained calls add secondary sorts in call order. Rows with no value (e.g. unknown population) always come last.
+
+```php
+use TheCoder\World\OrderColumn;
+use TheCoder\World\OrderDirection;
+
+// Biggest cities of Iran first, then alphabetically
+$cities = World::countries('Iran')->cities()
+    ->orderByPopulationDesc()
+    ->orderByEnglishName()
+    ->get();
+
+// Same, with the enum-based orderBy (handy for dynamic sorting)
+$cities = World::countries('Iran')->cities()
+    ->orderBy(OrderColumn::POPULATION, OrderDirection::DESC)
+    ->orderBy(OrderColumn::ENGLISH_NAME)
+    ->get();
+
+// From request input
+$column = OrderColumn::tryFrom($request->sort) ?? OrderColumn::ENGLISH_NAME;
+$direction = OrderDirection::tryFrom($request->direction) ?? OrderDirection::ASC;
+
+// Page 3, 20 per page
+$cities = World::cities()->orderBy($column, $direction)->skip(40)->take(20)->get();
+```
+
+Available shortcuts: `orderByPopulation()`, `orderByPriority()`, `orderByEnglishName()`, `orderByNativeName()`, each with a `Desc` variant.
 
 ---
 
@@ -229,9 +321,12 @@ This package provides a **locations table** designed to store structured geograp
 | `timezone`  | String | Time zone (e.g., "Asia/Tehran") |
 | `is_capital` | Boolean | Marks country capital city (default: false) |
 | `is_province_capital` | Boolean | Marks province capital cities (default: false) |
+| `population` | Big integer | Population (nullable), see [Population](#population) |
 | `priority`  | Integer | Sort priority (default: 0) |
+| `seed_hash` | String | Hash of the last seeded values, used to detect your edits |
 | `center`    | POINT | Geographic coordinates |
 | `area`      | MULTIPOLYGON | Spatial data for regions |
+| `deleted_at` | Timestamp | Soft-delete date (nullable) |
 
 ✅ **Indexed for fast queries**  
 ✅ **Supports geographic coordinates & boundaries**

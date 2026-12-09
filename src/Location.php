@@ -19,6 +19,7 @@ class Location
     public string|null $timezone;
     public bool $isCapital = false;
     public bool $isProvinceCapital = false;
+    public int|null $population = null;
     public Point|null $center;
     public MultiPolygon|null $area;
     public int $priority = 0;
